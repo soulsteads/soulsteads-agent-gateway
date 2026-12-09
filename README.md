@@ -42,6 +42,7 @@ For a production workload, follow the [restricted deployment guide](docs/contain
 
 ## Guides
 
+- [Agent skill: request workload enrollment](.agents/skills/gateway-enrollment/SKILL.md)
 - [Operator console, SSO and decision models](docs/operator-console.md)
 - [Vault autofill and supported sign-in methods](docs/vault-autofill.md) · [Bitwarden plugin setup](docs/bitwarden-plugin.md)
 - [Provider credentials and OAuth](docs/provider-custody.md) · [Gmail, Facebook Page and Instagram read connectors](docs/connected-accounts.md)

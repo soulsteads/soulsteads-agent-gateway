@@ -108,7 +108,7 @@ The operator API accepts `PUT /v1/identities/workload/{agent}` and `PUT /v1/iden
 
 Set `"enrollment_enabled": true` in the configuration named by `GATEWAY_TLS_CONFIG` to accept requests on the workload mTLS listener. Enrollment requires `GATEWAY_OPERATOR_DB`. Use the instance's existing trusted client CA to issue a client-auth certificate and provide the workload with its certificate, private key, and the gateway's server CA. The private key stays with the workload. Existing static `workloads` mappings continue to work. A fingerprint already in that map cannot request enrollment.
 
-The workload presents its certificate and requests an existing agent alias.
+The workload presents its certificate and requests an existing agent alias. The [gateway-enrollment skill](../.agents/skills/gateway-enrollment/SKILL.md) can submit that request and check its status. Codex discovers it under `.agents/skills`; `.claude/skills` and `.codex/skills` link to the same directory. Provision the certificate, the private key path, and the gateway server trust bundle before asking the agent to use the skill.
 
 ```sh
 curl -fsS --cacert "$GATEWAY_TLS_CA" --cert "$GATEWAY_TLS_CERT" --key "$GATEWAY_TLS_KEY"   -H 'Content-Type: application/json' -d '{"agent":"worker"}'   "${GATEWAY_URL%/}/v1/workload/enrollment"
