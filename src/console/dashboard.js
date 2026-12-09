@@ -94,11 +94,35 @@ function dashboardRedraw(focusSelector) {
   renderDashboard(data);
   if (focusSelector) $('dashboard-content').querySelector(focusSelector)?.focus();
 }
+function dashboardConnectionGrantText(agent, operation) {
+  if (connectedGrantInventory === undefined) return 'Loading saved connection grants…';
+  if (connectedGrantInventory === null) return 'Saved connection grants unavailable';
+  const count = connectedGrantInventory.filter(item => item.operation === operation && item.grants.includes(agent)).length;
+  return count ? `${count} saved connection grant${count === 1 ? '' : 's'}` : 'No saved connection grants';
+}
+function updateDashboardConnectionGrants() {
+  if (session?.role !== 'owner') return;
+  for (const field of $('dashboard-content').querySelectorAll('[data-connection-operation]')) {
+    field.textContent = dashboardConnectionGrantText(field.dataset.workload, field.dataset.connectionOperation);
+  }
+}
 function dashboardDetails(agent,route,mode) {
   const dl=dashboardNode('dl','db-detail');
   function field(term,value) {dl.append(dashboardNode('dt','',term),dashboardNode('dd','',value));}
   field('Destination',route.destination);
-  field('Workload policy',agent.suspended ? 'Workload suspended' : !route.domain_allowed ? 'Destination blocked' : mode === 'deny' ? 'Operation denied' : 'Operation permitted');
+  field('Workload policy',agent.suspended ? 'Workload suspended' : !route.domain_allowed ? 'Destination blocked' : mode === 'deny' ? 'Operation denied' : route.connection_operation ? 'Route policy permits this operation' : 'Operation permitted');
+  if (route.connection_operation) {
+    if (session?.role === 'owner') {
+      const status = dashboardNode('span','',dashboardConnectionGrantText(agent.name,route.connection_operation));
+      status.dataset.workload=agent.name;
+      status.dataset.connectionOperation=route.connection_operation;
+      const action = dashboardLink('Manage in Connections','connections');
+      dl.append(dashboardNode('dt','','Connection access'), dashboardNode('dd',''));
+      dl.lastChild.append(status, dashboardNode('div','', 'Saved grants require a matching key and an available connection.'), action);
+    } else {
+      field('Connection access','Requires a separate connected-account grant.');
+    }
+  }
   if (mode==='approval') field('Required approval',route.consequential?'Two distinct operators':'One operator');
   if (mode==='auto' && agent.reviewed_routes.includes(route.name)) field('Model review','Required before dispatch');
   if (route.consequential) field('Daily limits',route.consequential.operation_daily_limit+' for this operation · '+route.consequential.account_daily_limit+' for '+route.consequential.account);

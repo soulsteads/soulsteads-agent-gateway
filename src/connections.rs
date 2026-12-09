@@ -84,6 +84,28 @@ pub(crate) enum Operation {
 }
 
 impl Operation {
+    fn policy(self) -> ServicePolicy {
+        let (operation_label, scope_help) = match self {
+            Self::GmailInboxMetadata => (
+                "List inbox metadata",
+                "Read selected headers from up to 10 inbox messages per request. No message bodies, attachments, or sending.",
+            ),
+            Self::FacebookPageProfile => (
+                "Read Page name and ID",
+                "Read the name and ID of this connected Page. No posting or Page changes.",
+            ),
+            Self::InstagramProfileMedia => (
+                "Read professional profile and media",
+                "Read the connected profile and up to 10 media references per request. No posting or account changes.",
+            ),
+        };
+        ServicePolicy {
+            version: 1,
+            operation_label,
+            scope_help,
+        }
+    }
+
     fn provider(self) -> Provider {
         match self {
             Self::GmailInboxMetadata => Provider::Google,
@@ -618,6 +640,13 @@ fn owned_provider(
 }
 
 #[derive(Serialize)]
+struct ServicePolicy {
+    version: u32,
+    operation_label: &'static str,
+    scope_help: &'static str,
+}
+
+#[derive(Serialize)]
 struct ConnectionInfo {
     id: String,
     name: String,
@@ -626,6 +655,7 @@ struct ConnectionInfo {
     grants: Vec<String>,
     provider: Provider,
     operation: Operation,
+    policy: ServicePolicy,
 }
 
 async fn inventory(State(app): State<App>, headers: HeaderMap) -> Result<Response, StatusCode> {
@@ -661,6 +691,7 @@ async fn inventory(State(app): State<App>, headers: HeaderMap) -> Result<Respons
                 grants: agents,
                 provider,
                 operation,
+                policy: operation.policy(),
             })
         })
         .map_err(|_| UNAVAILABLE)?
@@ -700,12 +731,46 @@ async fn inventory(State(app): State<App>, headers: HeaderMap) -> Result<Respons
     ))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Permission {
     agent: String,
     operation: Operation,
     allow: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expected: Option<ExpectedPermission>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ExpectedPermission {
+    connection_id: String,
+    policy_version: u32,
+    allowed: bool,
+}
+
+async fn preview_grant(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(mut input): Json<Permission>,
+) -> Result<Response, StatusCode> {
+    let (store, operator, _) = owner(&app, &headers)?;
+    let _lock = app.connection_lock.lock().await;
+    owner(&app, &headers)?;
+    let db = store.connection()?;
+    validate_permission(&app, &db, &operator, &id, &input)?;
+    let before = permission_exists(&db, &id, &input)?;
+    let policy = input.operation.policy();
+    input.expected = Some(ExpectedPermission {
+        connection_id: id,
+        policy_version: policy.version,
+        allowed: before,
+    });
+    Ok(crate::no_store(
+        Json(serde_json::json!({"before": before, "apply": input, "policy": policy}))
+            .into_response(),
+    ))
 }
 
 async fn grant(
@@ -715,24 +780,38 @@ async fn grant(
     Json(input): Json<Permission>,
 ) -> Result<StatusCode, StatusCode> {
     let (store, operator, _) = owner(&app, &headers)?;
-    enabled(&app, input.operation.provider())?;
     let _lock = app.connection_lock.lock().await;
     owner(&app, &headers)?;
-    let db = store.connection()?;
-    if !owned_provider(&db, &operator, &id, input.operation.provider())? {
-        return Err(FORBIDDEN);
+    let mut db = store.connection()?;
+    let tx = db
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|_| UNAVAILABLE)?;
+    validate_permission(&app, &tx, &operator, &id, &input)?;
+    if let Some(expected) = &input.expected
+        && (expected.connection_id != id
+            || expected.policy_version != input.operation.policy().version
+            || expected.allowed != permission_exists(&tx, &id, &input)?)
+    {
+        return Err(StatusCode::CONFLICT);
     }
-    update_permission(&app, &db, &id, input)?;
+    update_permission(&tx, &id, input)?;
+    tx.commit().map_err(|_| UNAVAILABLE)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-fn update_permission(
+fn validate_permission(
     app: &App,
     db: &rusqlite::Connection,
+    owner: &str,
     id: &str,
-    input: Permission,
+    input: &Permission,
 ) -> Result<(), StatusCode> {
-    let command = if input.allow {
+    let active = owned_provider(db, owner, id, input.operation.provider())?;
+    if input.allow {
+        if !active {
+            return Err(FORBIDDEN);
+        }
+        enabled(app, input.operation.provider())?;
         if !app.agents.get(&input.agent).is_some_and(|routes| {
             routes.iter().any(|route| {
                 app.routes[route].connection_operation == Some(input.operation)
@@ -741,6 +820,27 @@ fn update_permission(
         }) {
             return Err(FORBIDDEN);
         }
+    }
+    Ok(())
+}
+
+fn permission_exists(
+    db: &rusqlite::Connection,
+    id: &str,
+    input: &Permission,
+) -> Result<bool, StatusCode> {
+    db.query_row(
+        "SELECT EXISTS (SELECT 1 FROM connection_grants WHERE id = ?1 AND agent = ?2 AND operation = ?3)",
+        params![id, input.agent, input.operation.key()], |row| row.get(0),
+    ).map_err(|_| UNAVAILABLE)
+}
+
+fn update_permission(
+    db: &rusqlite::Connection,
+    id: &str,
+    input: Permission,
+) -> Result<(), StatusCode> {
+    let command = if input.allow {
         "INSERT OR IGNORE INTO connection_grants VALUES (?1, ?2, ?3)"
     } else {
         "DELETE FROM connection_grants WHERE id = ?1 AND agent = ?2 AND operation = ?3"
@@ -1080,6 +1180,7 @@ pub(crate) fn routes() -> Router<App> {
         .route("/v1/connections/{provider}/finish", post(finish))
         .route("/v1/connections/{id}", delete(disconnect))
         .route("/v1/connections/{id}/grants", post(grant))
+        .route("/v1/connections/{id}/grants/preview", post(preview_grant))
         .route("/v1/connections/facebook/select", post(social::select))
         .route(Provider::Facebook.callback(), get(callback))
         .route(Provider::Instagram.callback(), get(callback))

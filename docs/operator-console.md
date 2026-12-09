@@ -156,9 +156,11 @@ Keep agent runtimes on an isolated network as described in [container setup](con
 
 The dashboard counts configured workloads, destinations and operations. Its access chart counts each assignment of an operation to a workload. The same operation can have different decisions for two workloads. The protection bars show how many configured operations use each control. Use **Rule explorer** to filter by workload and decision. Expand a row for the exact destination, model or operator review, quotas, and response controls. The dashboard shows policy configuration. A connector can also require enrollment, valid credentials and an available upstream before it can execute.
 
+For a connected-account operation, **Connection access** shows the separate grant requirement. Owners see how many grants they have saved for the selected workload and operation and can choose **Manage in Connections** to change them. A saved grant does not override a blocked route or replace a workload key. **Saved connection grants unavailable** means the console could not read them, not that no grants exist.
+
 ## Browser qualification
 
-The Chromium smoke test starts a gateway on disposable loopback ports, uses a temporary database, simulates trusted ingress assertions, and writes desktop and mobile screenshots. Install Playwright and axe-core in a temporary directory and use a local Chromium binary.
+The Chromium smoke test starts a gateway on disposable loopback ports, uses a temporary database, simulates trusted ingress assertions, and writes desktop and mobile screenshots. Use a Node.js version with `node:sqlite`, install Playwright and axe-core in a temporary directory, and use a local Chromium binary.
 
 ```sh
 qa_dir=$(mktemp -d)
