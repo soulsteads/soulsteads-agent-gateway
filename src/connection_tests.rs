@@ -445,6 +445,78 @@ async fn google_consent_and_gmail_workload_isolation_survive_restart() {
     }
     let one = issue(&admin, &owner, "worker-one", &["metadata"]).await;
     let two = issue(&admin, &owner, "worker-two", &["metadata"]).await;
+    let inventory = body(
+        api(
+            &admin,
+            "GET",
+            "/v1/connections",
+            Some(&owner),
+            None,
+            Value::Null,
+        )
+        .await,
+    )
+    .await;
+    let routes = body(
+        api(
+            &admin,
+            "GET",
+            "/v1/console/inventory",
+            Some(&owner),
+            None,
+            Value::Null,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(
+        routes["routes"][0]["connection_operation"],
+        "gmail_inbox_metadata"
+    );
+    assert!(routes["routes"][0].get("grants").is_none());
+    assert_eq!(
+        inventory["connections"][0]["policy"]["operation_label"],
+        "List inbox metadata"
+    );
+    let grants = format!("/v1/connections/{}/grants", ids[0]);
+    let preview_url = format!("{grants}/preview");
+    let change = json!({"agent":"worker-one","operation":"gmail_inbox_metadata","allow":false});
+    assert_eq!(
+        api(&admin, "POST", &preview_url, None, None, change.clone())
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let preview = api(&admin, "POST", &preview_url, Some(&owner), None, change).await;
+    assert_eq!(preview.status(), StatusCode::OK);
+    let draft = body(preview).await;
+    assert_eq!(draft["before"], true);
+    assert_eq!(draft["apply"]["allow"], false);
+    let saved = |value: Value| api(&admin, "POST", &grants, Some(&owner), None, value);
+    for (field, value) in [
+        ("connection_id", json!(ids[1])),
+        ("policy_version", json!(0)),
+    ] {
+        let mut stale = draft["apply"].clone();
+        stale["expected"][field] = value;
+        assert_eq!(saved(stale).await.status(), StatusCode::CONFLICT);
+    }
+    assert_eq!(state.reads.load(Ordering::Relaxed), 0);
+    assert_eq!(
+        saved(draft["apply"].clone()).await.status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(inbox(&agent, &one, &ids[0]).await.status(), FORBIDDEN);
+    assert_eq!(
+        saved(draft["apply"].clone()).await.status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        saved(json!({"agent":"worker-one","operation":"gmail_inbox_metadata","allow":true}))
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
     assert_eq!(inbox(&agent, &two, &ids[0]).await.status(), FORBIDDEN);
     assert_eq!(inbox(&agent, &one, &ids[1]).await.status(), FORBIDDEN);
     assert_eq!(state.reads.load(Ordering::Relaxed), 0);

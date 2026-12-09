@@ -14,6 +14,8 @@ struct RouteSummary<'a> {
     name: &'a str,
     method: &'a str,
     destination: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    connection_operation: Option<crate::connections::Operation>,
     domain_allowed: bool,
     approval_required: bool,
     consequential: Option<&'a crate::governance::Consequential>,
@@ -83,6 +85,7 @@ async fn inventory(State(app): State<App>, headers: HeaderMap) -> Response {
                 name,
                 method: route.method.as_str(),
                 destination: &route.url[..url::Position::AfterPath],
+                connection_operation: route.connection_operation,
                 domain_allowed: route.domain_allowed,
                 approval_required: route.approval_required,
                 consequential: route.consequential.as_ref(),

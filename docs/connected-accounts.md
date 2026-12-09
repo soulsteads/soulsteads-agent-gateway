@@ -2,6 +2,8 @@
 
 The Connections page is available to signed-in gateway owners. Gmail inbox metadata, Facebook Page name and ID, and Instagram professional profile and media metadata are opt-in adapters awaiting qualification with designated provider test accounts. Operator authentication and provider consent use separate sessions.
 
+On a connected account, open **Configure access** to see the operation and its limits, then choose **Preview grant** or **Preview removal** for a workload. The preview shows the saved and proposed grant states without contacting the provider or changing access. Select **Apply change** to save. If the saved grant changed since preview, refresh and review it again. **Configured** means a grant is saved, not that a particular call will pass: workloads still need a matching key, and rules and approvals still apply.
+
 ## Configure Google and OpenBao
 
 1. Create a Google OAuth **Web application** for the deployment, configure the consent screen and test users, and enable the Gmail API. Register the exact HTTPS redirect URI `https://console.example.com/console/connections/callback`. Use a dedicated OAuth client and request `openid`, `email` and `gmail.metadata`. Google classifies the Gmail metadata scope as restricted. Review verification, publishing status and data handling requirements before deployment. [Google web-server OAuth flow](https://developers.google.com/identity/protocols/oauth2/web-server) · [Gmail scopes](https://developers.google.com/workspace/gmail/api/auth/scopes)
@@ -49,7 +51,7 @@ If you configure a domain allowlist, include `gmail.googleapis.com`. The adapter
 
 ## Connect and use a mailbox
 
-In the operator console, open **Connections**, choose **Connect Gmail**, and open the Google link in the same browser. Select the mailbox in Google's account chooser and approve the scope. Keep the initiating console tab open. Once the account appears, grant **List inbox metadata** to the intended workload. The workload also needs a key that grants the configured route. Use the connection ID displayed on the Connections page or returned by `GET /v1/connections`.
+In the operator console, open **Connections**, choose **Connect Gmail**, and open the Google link in the same browser. Select the mailbox in Google's account chooser and approve the scope. Keep the initiating console tab open. Once the account appears, open **Configure access** and grant **List inbox metadata** to the intended workload. The workload also needs a key that grants the configured route. Use the connection ID displayed on the Connections page or returned by `GET /v1/connections`.
 
 ```http
 POST /v1/proxy/gmail-inbox

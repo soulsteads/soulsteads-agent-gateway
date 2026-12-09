@@ -6,6 +6,7 @@ const {once} = require('node:events');
 const {tmpdir} = require('node:os');
 const {join, resolve} = require('node:path');
 const http = require('node:http');
+const {DatabaseSync} = require('node:sqlite');
 
 const gateway = resolve(process.argv[2] ?? 'target/debug/soulsteads-agent-gateway');
 const issuer = 'https://fixture-idp.test/tenant';
@@ -56,6 +57,7 @@ function launchGateway(fixture) {
     GATEWAY_AGENT_BIND: '127.0.0.1:0',
     GATEWAY_OPERATOR_DB: join(fixture, 'operator.sqlite'),
     GATEWAY_ADMIN_KEY: key,
+    GATEWAY_OPENBAO_TOKEN: 'synthetic-console-fixture',
     GATEWAY_OPERATOR_SSO_KEY: 'fixture-proxy-key-that-has-more-than-32-bytes',
     GATEWAY_OPERATOR_SSO_CONFIG: join(fixture, 'sso.json'),
     RUST_LOG: 'info',
@@ -98,6 +100,9 @@ async function stopGateway(process) {
   try {
     await mkdir(artifacts, {recursive:true});
     await writeFile(join(fixture, 'gateway.json'), JSON.stringify({
+      openbao: {address:'https://127.0.0.1:1', mount:'secret'},
+      connections: {google:{client_id:'fixture-mail', client_secret:{path:'connector-clients/google',field:'secret'},
+        redirect_uri:'https://console.example.test/console/connections/callback'}},
       decision_model: {endpoint:'http://127.0.0.1:1/v1/chat/completions', model:'fixture-classifier'},
       agent_reviews: {'browser-worker':{lookup:{deny_on:['confidential']}}},
       plugins: {'fixture-verdict':{socket:join(fixture, 'plugin.sock')}},
@@ -108,9 +113,11 @@ async function stopGateway(process) {
           data_policy:{response:{ok:[true]}},
           plugins:{response:['fixture-verdict']}
         },
-        update: {method:'POST', url:'https://example.com/v1/items'}
+        update: {method:'POST', url:'https://example.com/v1/items'},
+        'read-inbox': {method:'POST', url:'https://gmail.googleapis.com/gmail/v1/users/me/messages',
+          approval:'off', connection_operation:'gmail_inbox_metadata'},
       },
-      agents: {'browser-worker':['lookup','update']},
+      agents: {'browser-worker':['lookup','update','read-inbox']},
     }));
     await writeFile(join(fixture, 'sso.json'), JSON.stringify({issuer, subjects:{'sso-viewer-test':'viewer'}}), {mode:0o600});
     running = launchGateway(fixture);
@@ -248,6 +255,60 @@ async function stopGateway(process) {
 
     await nav(page, 'Providers');
     await page.getByText('No configured connections.').first().waitFor();
+    const db = new DatabaseSync(join(fixture, 'operator.sqlite'));
+    try {
+      // Already-consented identity in a private fixture; the editor must not contact the provider.
+      db.prepare('INSERT INTO connections VALUES (?,?,?,?,?,?,1)').run('abcdefghijklmnopqrstuv', 'local-owner',
+        'https://accounts.google.com', 'fixture-subject', 'fixture@example.test', 'https://www.googleapis.com/auth/gmail.metadata');
+      await nav(page, 'Connections');
+      await page.getByRole('button',{name:'Refresh connections'}).click();
+      await page.getByText('Configure access',{exact:true}).click();
+      await page.getByText('List inbox metadata',{exact:true}).waitFor();
+      await page.getByText(/No message bodies, attachments, or sending/).waitFor();
+      await page.getByRole('button',{name:'Preview grant'}).click();
+      await page.getByText('Off → Configured',{exact:true}).waitFor();
+      const grantCount = db.prepare('SELECT COUNT(*) AS total FROM connection_grants');
+      assert.equal(grantCount.get().total, 0, 'preview does not save');
+      await page.setViewportSize({width:320,height:800});
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+      await axe(page, '320px connected account policy editor');
+      await page.screenshot({path:join(artifacts, 'console-service-policy.png'), fullPage:true});
+      await page.setViewportSize({width:1365,height:900});
+      await page.getByRole('button',{name:'Apply change'}).click();
+      await waitStatus(page, 'connection-status', 'Access granted to browser-worker.');
+      assert.equal(grantCount.get().total, 1);
+      await nav(page, 'Dashboard');
+      const inboxRule = page.locator('#dashboard-content').getByText('read-inbox', {exact:true});
+      await inboxRule.click();
+      await page.getByText('1 saved connection grant', {exact:true}).waitFor();
+      await page.getByRole('button', {name:'Manage in Connections'}).click();
+      await page.getByRole('heading', {name:'Connections', exact:true}).waitFor();
+      const inventoryUrl = admin + '/v1/connections';
+      await page.route(inventoryUrl, route => route.abort());
+      try {
+        const failedRead = page.waitForEvent('requestfailed', {predicate: req => req.url() === inventoryUrl});
+        await page.getByRole('button',{name:'Refresh connections'}).click();
+        await failedRead;
+        await nav(page, 'Dashboard');
+        await page.getByText('Saved connection grants unavailable', {exact:true}).waitFor();
+        assert.equal(await page.getByText('No saved connection grants', {exact:true}).count(), 0);
+        await page.getByRole('button', {name:'Manage in Connections'}).click();
+      } finally {
+        await page.unroute(inventoryUrl);
+      }
+      await page.getByRole('button',{name:'Refresh connections'}).click();
+      await waitStatus(page, 'connection-status', 'Connected accounts refreshed.');
+      await page.getByText('Configure access',{exact:true}).click();
+      await page.getByRole('button',{name:'Preview removal'}).click();
+      await page.getByText('Configured → Off',{exact:true}).waitFor();
+      await page.getByRole('button',{name:'Apply change'}).click();
+      await waitStatus(page, 'connection-status', 'Access removed from browser-worker.');
+      assert.equal(grantCount.get().total, 0);
+      await nav(page, 'Dashboard');
+      await page.getByText('No saved connection grants', {exact:true}).waitFor();
+    } finally {
+      db.close();
+    }
     await nav(page, 'Users');
     await page.locator('#users').getByText('local-owner',{exact:true}).waitFor();
     await page.locator('#user-form').getByLabel('Username').fill('fixture-reviewer');
@@ -278,6 +339,9 @@ async function stopGateway(process) {
     await mobile.goto(proxy + '/console');
     await mobile.getByRole('button',{name:'Sign in with SSO'}).click();
     await mobile.getByText('sso:sso-viewer-test · viewer').waitFor();
+    await mobile.locator('#dashboard-content').getByText('read-inbox', {exact:true}).click();
+    assert.equal(await mobile.getByRole('button', {name:'Manage in Connections'}).count(), 0);
+    assert.equal(await mobile.getByText('No saved connection grants', {exact:true}).count(), 0);
     const mobileNav = mobile.locator('#nav-toggle');
     await mobileNav.click();
     assert.equal(await mobile.getByRole('navigation').getByRole('link').count(),3);
@@ -311,7 +375,7 @@ async function stopGateway(process) {
     const restoredHistory = restarted.locator('#policy-history');
     await restoredHistory.getByText('Revision history',{exact:true}).click();
     await restoredHistory.getByLabel('Previous revision').locator('option[value="1"]').waitFor({state:'attached'});
-    console.log('Browser checks passed for setup/sign-in, approval, key issue/revoke, workload suspension, policy validation/rollback/restart, audit export, provider and user views, trusted SSO assertions, and mobile viewer controls.');
+    console.log('Browser checks passed for setup/sign-in, approval, key issue/revoke, workload suspension, policy validation/rollback/restart, audit export, connection policy and Rule explorer, provider and user views, trusted SSO assertions, and mobile viewer controls.');
     console.log('Screenshots saved in ' + artifacts);
   } finally {
     await browser?.close();

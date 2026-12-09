@@ -1,21 +1,26 @@
 'use strict';
 let connectedAccountsChannel = null;
+let connectedAccountsGeneration = 0;
+// Undefined is loading, null is unavailable, and [] is a verified empty inventory.
+let connectedGrantInventory;
 const connectionProviders = {
   google: {
-    label: 'Gmail', operation: 'List inbox metadata',
+    label: 'Gmail',
     url: 'https://accounts.google.com/o/oauth2/v2/auth'
   },
   facebook: {
-    label: 'Facebook Page', operation: 'Read Page name and ID',
+    label: 'Facebook Page',
     url: 'https://www.facebook.com/v25.0/dialog/oauth'
   },
   instagram: {
-    label: 'Instagram', operation: 'Read professional profile and media',
+    label: 'Instagram',
     url: 'https://www.instagram.com/oauth/authorize'
   }
 };
 
 function clearConnectedAccounts() {
+  connectedAccountsGeneration++;
+  connectedGrantInventory = undefined;
   connectedAccountsChannel?.close();
   connectedAccountsChannel = null;
   $('connection-callback-link').replaceChildren();
@@ -104,9 +109,21 @@ function selectFacebookPage(ctx, result) {
 }
 
 async function loadConnectedAccounts(ctx) {
-  if (ctx?.role !== 'owner') return;
-  const result = await api(ctx, '/v1/connections');
-  if (session !== ctx) return;
+  if (ctx?.role !== 'owner' || session !== ctx) return;
+  const generation = ++connectedAccountsGeneration;
+  const current = () => session === ctx && connectedAccountsGeneration === generation;
+  connectedGrantInventory = undefined;
+  updateDashboardConnectionGrants();
+  let result;
+  try {
+    result = await api(ctx, '/v1/connections');
+  } catch (error) {
+    if (!current()) return;
+    connectedGrantInventory = null;
+    updateDashboardConnectionGrants();
+    throw error;
+  }
+  if (!current()) return;
   const providers = Object.keys(result.providers);
   $('connect-providers').replaceChildren(...providers.map(provider =>
     button(`Connect ${connectionProviders[provider].label}`, () => beginConnectedAccount(ctx, provider))));
@@ -129,25 +146,68 @@ async function loadConnectedAccounts(ctx) {
           await connectionChange(ctx, `/v1/connections/${item.id}`, {method: 'DELETE'}, 'Stored grant removed.');
         }));
       }
-      const agents = element('ul');
-      agents.className = 'items';
-      if (item.active) {
-        for (const agent of [...new Set([...(configured?.agents ?? []), ...item.grants])].sort()) {
-          const granted = item.grants.includes(agent);
-          const change = button(granted ? 'Remove access' : 'Grant access', async () => {
-            if (session !== ctx) return;
-            await connectionChange(ctx, `/v1/connections/${item.id}/grants`, {
-              method: 'POST',
-              body: JSON.stringify({agent, operation: item.operation, allow: !granted})
-            }, `Access ${granted ? 'removed from' : 'granted to'} ${agent}.`);
-          });
-          agents.append(row(agent, details.operation, change));
-        }
-      }
-      controls.append(agents);
-      const state = item.active ? item.scope : 'Disconnected';
+      if (item.active) controls.append(connectionPolicyEditor(ctx, item, configured?.agents ?? []));
+      const state = !item.active ? 'Disconnected' : configured ? 'Connected' : 'Unavailable · provider setup required';
       return row(`${details.label} · ${item.name}`, `${state} · Connection ID ${item.id}`, controls);
     });
+  connectedGrantInventory = result.connections;
+  updateDashboardConnectionGrants();
+}
+
+function connectionPolicyEditor(ctx, item, eligible) {
+  const editor = element('details');
+  editor.append(element('summary', 'Configure access'), element('h3', item.policy.operation_label),
+    element('p', item.policy.scope_help),
+    element('p', 'A configured grant still requires a matching workload key and remains subject to gateway rules and approvals.'));
+  const agents = element('ul');
+  agents.className = 'items';
+  for (const agent of [...new Set([...eligible, ...item.grants])].sort()) {
+    const granted = item.grants.includes(agent);
+    const available = eligible.includes(agent);
+    const path = `/v1/connections/${encodeURIComponent(item.id)}/grants`;
+    const controls = element('div');
+    const result = element('div');
+    const current = () => session === ctx && editor.isConnected;
+    const preview = button(granted ? 'Preview removal' : 'Preview grant', async () => {
+      if (!current() || preview.disabled) return;
+      preview.disabled = true;
+      result.replaceChildren();
+      try {
+        const draft = await api(ctx, `${path}/preview`, {
+          method: 'POST', body: JSON.stringify({agent, operation: item.operation, allow: !granted}),
+        });
+        if (!current()) return;
+        const label = allowed => allowed ? 'Configured' : 'Off';
+        if (draft.before === draft.apply.allow) {
+          result.append(element('p', 'No change to apply. Refresh connections for the current grant.'));
+          return;
+        }
+        const apply = button('Apply change', async () => {
+          if (!current() || apply.disabled) return;
+          apply.disabled = preview.disabled = true;
+          await connectionChange(ctx, path, {method: 'POST', body: JSON.stringify(draft.apply)},
+            `Access ${draft.apply.allow ? 'granted to' : 'removed from'} ${agent}.`);
+        });
+        const cancel = button('Cancel preview', () => {
+          if (apply.disabled) return;
+          result.replaceChildren();
+          preview.focus();
+        });
+        result.append(element('p', `${label(draft.before)} → ${label(draft.apply.allow)}`),
+          element('p', `${agent} · ${draft.policy.operation_label} · ${item.name}`), apply, cancel);
+        if (editor.open && !$('connections').hidden) apply.focus();
+      } catch (error) {
+        if (current()) $('connection-status').textContent = error.message;
+      } finally {
+        preview.disabled = false;
+      }
+    });
+    controls.append(preview, result);
+    agents.append(row(agent, granted ? (available ? 'Configured' : 'Configured · unavailable') : 'Off', controls));
+  }
+  if (agents.childElementCount) editor.append(agents);
+  else editor.append(element('p', 'No eligible workloads for this operation.'));
+  return editor;
 }
 
 async function connectionChange(ctx, path, options, message) {
