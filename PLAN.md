@@ -34,6 +34,14 @@ Container builds share one Dockerfile across Docker and Podman. See [container s
 
 The managed gateway now includes agent-requested mTLS enrollment, revisioned decision models, per-route Bitwarden autofill, durable receipts, quota and approval controls, and single-instance operational recovery. See the [operator guide](docs/operator-console.md), [vault authentication methods](docs/vault-autofill.md), and [qualification record](docs/qualification.md).
 
+### Certificate-only workload authentication
+
+Today an enrolled client certificate establishes workload identity, and an expiring bearer key narrows which operations a run can use. Enrollment does not issue a certificate or grant provider access.
+
+- Evaluate an opt-in certificate-only mode first. Derive the workload identity from the verified TLS peer and look up grants server-side. Keep named routes, approval requirements, data controls, and audit attribution unchanged. Leave certificate-plus-key mode available where a run needs narrower temporary permissions than its workload.
+- Use a unique private key per workload and short-lived certificates from an operator-controlled issuer. Compare the existing leaf-fingerprint model with stable workload identities from a trusted issuer, such as SPIFFE/SPIRE, before choosing how renewal should preserve enrollment. Do not accept arbitrary certificate names as identity or give agents signing authority.
+- Prove renewal, workload suspension, certificate expiry and revocation, including when a connection is already open. An unapproved, revoked, or wrongly scoped workload must never gain access. Keep upstream provider credentials in the gateway.
+
 ### Connected accounts across providers
 
 - Add a **Connections** page. An authorized operator selects a provider, completes its consent flow, then chooses the account or asset to connect. Show each connection by provider and account name so an operator can distinguish two Pages or profiles on the same service. Show the connected account, granted permissions, and which agents may use it. Support reconnect and disconnect. Keep operator sign-in and mailbox consent independent.
