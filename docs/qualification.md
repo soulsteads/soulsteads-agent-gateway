@@ -1,5 +1,16 @@
 # MVP qualification
 
+## GitHub Actions checks
+
+The [CI workflow](../.github/workflows/ci.yml) runs on pull requests targeting `main`, on pushes to `main`, and on manual dispatch. It has two checks:
+
+- **Rust and fixtures** checks formatting, runs locked Rust tests and Clippy with warnings denied, builds the gateway, and runs the Bitwarden, installer, audit, and recovery checks with disposable state.
+- **Container smoke** builds the image and runs `bash scripts/package-smoke.sh soulsteads-agent-gateway:ci`. It starts the packaged gateway with no network or host ports, checks the operator console, and verifies that the workload listener rejects unauthenticated access and does not serve the console.
+
+These checks don't use production credentials or publish artifacts. The live provider, local model, and restricted deployment checks below are separate. Once both check names have reported successfully on a pull request, require them on `main` using the repository ruleset.
+
+## MVP release checks
+
 The release was exercised on Linux with a single managed gateway, disposable operator databases, Docker workload isolation and a live GitHub read. Pi 1.8.0 ran inside the workload namespace. Local inference used the model ID `qwen38`.
 
 | Gate | Observed behavior | Repeat the check |
