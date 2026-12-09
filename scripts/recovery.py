@@ -27,7 +27,7 @@ def trust_group(text):
 
 
 def readonly(path):
-    return sqlite3.connect(path.resolve(strict=True).as_uri() + "?mode=ro")
+    return sqlite3.connect(path.resolve(strict=True).as_uri() + "?mode=ro", uri=True)
 
 
 def identity(database):
