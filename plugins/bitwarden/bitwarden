@@ -1,0 +1,289 @@
+#!/usr/bin/env python3
+"""Resolve allowlisted credentials from Bitwarden or Vaultwarden for the gateway."""
+
+import argparse
+import json
+import os
+import re
+import selectors
+import signal
+import socketserver
+import stat
+import subprocess
+import time
+import uuid
+from http.server import BaseHTTPRequestHandler
+from pathlib import Path
+from urllib.parse import urlsplit
+
+
+NAME = re.compile(r"[a-z0-9_-]{1,64}")
+HOST = re.compile(r"[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?")
+MAX_SESSION = 8192
+MAX_CLI_OUTPUT = 256 * 1024
+MAX_CONFIG = 64 * 1024
+MAX_REQUEST = 1024
+MAX_RESPONSE = 16 * 1024
+CLI_TIMEOUT = 6
+RESOLVE_TIMEOUT = 18
+DEFAULT_FIELDS = {"host", "routes", "organization_id", "collection_id", "item_id", "field"}
+
+
+def unique_fields(pairs):
+    result = {}
+    for name, value in pairs:
+        if name in result:
+            raise ValueError("duplicate JSON field")
+        result[name] = value
+    return result
+
+
+def json_object(raw):
+    value = json.loads(raw, object_pairs_hook=unique_fields)
+    if not isinstance(value, dict):
+        raise ValueError("expected a JSON object")
+    return value
+
+
+def load_session(path):
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(path, flags), "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                or info.st_mode & 0o077 or not 0 < info.st_size <= MAX_SESSION):
+            raise ValueError("private session file required")
+        raw = stream.read(MAX_SESSION + 1)
+    if len(raw) > MAX_SESSION:
+        raise ValueError("oversized session")
+    session = raw.decode("ascii").strip()
+    if not session or not re.fullmatch(r"[!-~]+", session):
+        raise ValueError("invalid session file")
+    return session
+
+
+def visible(value, max_bytes):
+    return (isinstance(value, str) and value.isprintable()
+            and 0 < len(value.encode("utf-8")) <= max_bytes)
+
+
+def command_deadline(deadline):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("vault CLI timed out")
+    return remaining
+
+
+class Vault:
+    def __init__(self, config, cli, session_file):
+        self.cli = cli
+        self.session_file = session_file
+        if set(config) != {"server", "records"} or not isinstance(config["server"], str):
+            raise ValueError("invalid vault configuration")
+        self.server = config["server"].rstrip("/")
+        url = urlsplit(self.server)
+        if (url.scheme != "https" or not url.hostname or url.username is not None
+                or url.password is not None or url.query or url.fragment or url.path
+                or url.port == 0 or not re.fullmatch(r"[!-~]+", self.server)):
+            raise ValueError("an HTTPS vault origin is required")
+        self.records = config["records"]
+        if not isinstance(self.records, dict) or not 1 <= len(self.records) <= 128:
+            raise ValueError("expected 1–128 record bindings")
+        for alias, record in self.records.items():
+            if (not NAME.fullmatch(alias) or not isinstance(record, dict)
+                    or not DEFAULT_FIELDS <= set(record) <= DEFAULT_FIELDS | {"include_username"}):
+                raise ValueError("invalid record binding")
+            if not HOST.fullmatch(record["host"]) or ".." in record["host"]:
+                raise ValueError("invalid route hostname")
+            for key in ("collection_id", "organization_id", "item_id"):
+                if str(uuid.UUID(record[key])) != record[key]:
+                    raise ValueError("noncanonical vault UUID")
+            field = record["field"]
+            if field != "login.password" and not (field.startswith("custom:") and visible(field[7:], 128)):
+                raise ValueError("field must be login.password or custom:<name>")
+            routes = record["routes"]
+            if (not isinstance(routes, list) or not 1 <= len(routes) <= 64
+                    or not all(isinstance(route, str) and NAME.fullmatch(route) for route in routes)
+                    or len(routes) != len(set(routes))):
+                raise ValueError("invalid route allowlist")
+            if type(record.get("include_username", False)) is not bool:
+                raise ValueError("include_username must be a boolean")
+
+    def command(self, args, env, deadline):
+        deadline = min(deadline, time.monotonic() + CLI_TIMEOUT)
+        command_deadline(deadline)
+        with subprocess.Popen(
+            [self.cli, *args],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        ) as process:
+            try:
+                output = bytearray()
+                with selectors.DefaultSelector() as selector:
+                    selector.register(process.stdout, selectors.EVENT_READ)
+                    while selector.select(command_deadline(deadline)):
+                        chunk = os.read(process.stdout.fileno(), 8192)
+                        if not chunk:
+                            break
+                        if len(output) + len(chunk) > MAX_CLI_OUTPUT:
+                            raise ValueError("oversized vault CLI output")
+                        output.extend(chunk)
+                    else:
+                        raise TimeoutError("vault CLI timed out")
+                if process.wait(timeout=command_deadline(deadline)) != 0:
+                    raise ValueError("vault CLI request failed")
+                return output
+            except BaseException:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                raise
+
+    def resolve(self, request):
+        if (set(request) != {"version", "host", "route", "record"} or type(request["version"]) is not int
+                or request["version"] != 1
+                or not all(isinstance(request[key], str) for key in ("record", "host", "route"))):
+            raise ValueError("invalid credential request")
+        record = self.records.get(request["record"])
+        if not record or request["host"] != record["host"] or request["route"] not in record["routes"]:
+            raise PermissionError
+        deadline = time.monotonic() + RESOLVE_TIMEOUT
+        env = dict(os.environ, BW_SESSION=load_session(self.session_file), BW_NOINTERACTION="true")
+        status = json_object(self.command(["status"], env, deadline))
+        server = status.get("serverUrl")
+        if status.get("status") != "unlocked" or not isinstance(server, str) or server.rstrip("/") != self.server:
+            raise ValueError("vault unavailable")
+        # Sync must succeed even when the CLI holds a previously cached item.
+        self.command(["sync"], env, deadline)
+        item = json_object(self.command(["get", "item", record["item_id"]], env, deadline))
+        collections = item.get("collectionIds")
+        if (item.get("id") != record["item_id"] or item.get("organizationId") != record["organization_id"]
+                or not isinstance(collections, list) or record["collection_id"] not in collections
+                or item.get("deletedDate") is not None):
+            raise PermissionError
+        fields = {}
+        for field in item.get("fields") or []:
+            if field["name"] in fields:
+                raise ValueError("ambiguous custom field")
+            fields[field["name"]] = field["value"]
+        expiry = fields["gateway_expires_at"]
+        if not isinstance(expiry, str) or not re.fullmatch(r"[1-9][0-9]{0,11}", expiry):
+            raise ValueError("invalid credential expiry")
+        expires = int(expiry)
+        if expires <= time.time():
+            raise PermissionError
+        name = record["field"]
+        value = item["login"]["password"] if name == "login.password" else fields[name[7:]]
+        if not visible(value, 4096):
+            raise ValueError("invalid credential")
+        reply = dict(host=record["host"], routes=record["routes"], value=value, expires_at=expires)
+        if record.get("include_username"):
+            username = item["login"]["username"]
+            if not visible(username, 256) or ":" in username:
+                raise ValueError("invalid login name")
+            reply["username"] = username
+        return reply
+
+
+class Resolve(BaseHTTPRequestHandler):
+    timeout = 5
+
+    def log_message(self, *_):
+        pass
+
+    def do_POST(self):
+        status = 200
+        body = b""
+        try:
+            if (self.path != "/v1/credentials/resolve"
+                    or len(self.headers.get_all("Content-Type", [])) != 1
+                    or self.headers.get_content_type() != "application/json"
+                    or self.headers.get_all("Transfer-Encoding")):
+                raise ValueError
+            lengths = self.headers.get_all("Content-Length", [])
+            if len(lengths) != 1 or not re.fullmatch(r"[0-9]{1,4}", lengths[0]):
+                raise ValueError
+            size = int(lengths[0])
+            if not 0 < size <= MAX_REQUEST:
+                raise ValueError
+            raw = self.rfile.read(size)
+            if len(raw) != size:
+                raise ValueError
+            request = json_object(raw)
+            body = json.dumps(self.server.vault.resolve(request), ensure_ascii=False).encode("utf-8")
+            if len(body) > MAX_RESPONSE:
+                raise ValueError
+        except PermissionError:
+            status = 403
+            body = b""
+        except (OSError, KeyError, TypeError, ValueError, RecursionError, subprocess.SubprocessError):
+            status = 503
+            body = b""
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        except OSError:
+            # The gateway may have already timed out. No credential data belongs in logs.
+            pass
+
+
+class VaultServer(socketserver.UnixStreamServer):
+    def handle_error(self, *_):
+        pass
+
+
+def stop_server(*_):
+    raise KeyboardInterrupt
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", type=Path, required=True)
+    parser.add_argument("--socket", type=Path, required=True)
+    parser.add_argument("--session-file", type=Path, required=True)
+    parser.add_argument("--bw", default="bw")
+    args = parser.parse_args()
+    try:
+        parent = args.socket.parent.lstat()
+        if (not args.socket.is_absolute() or not stat.S_ISDIR(parent.st_mode)
+                or parent.st_uid != os.geteuid() or parent.st_mode & 0o027):
+            raise ValueError
+        with args.config.open("rb") as stream:
+            raw = stream.read(MAX_CONFIG + 1)
+        if len(raw) > MAX_CONFIG:
+            raise ValueError
+        vault = Vault(json_object(raw), args.bw, args.session_file)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        parser.error("invalid configuration or socket directory")
+    os.umask(0o077)
+    try:
+        server = VaultServer(str(args.socket), Resolve)
+    except OSError:
+        parser.error("could not bind credential socket")
+    with server:
+        created = args.socket.lstat()
+        server.vault = vault
+        signal.signal(signal.SIGTERM, stop_server)
+        try:
+            args.socket.chmod(0o660)
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            try:
+                current = args.socket.lstat()
+                if (current.st_dev, current.st_ino) == (created.st_dev, created.st_ino):
+                    args.socket.unlink()
+            except FileNotFoundError:
+                pass
+
+
+if __name__ == "__main__":
+    main()

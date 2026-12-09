@@ -1,0 +1,13 @@
+*
+!Cargo.toml
+!Cargo.lock
+!LICENSE
+!NOTICE
+!src/
+!src/*.rs
+!src/agent_client.py
+!src/console/
+!src/console/*
+!gateway.example.json
+!scripts/
+!scripts/restricted-network.sh

@@ -1,0 +1,271 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Operator Console | Soulsteads Agent Gateway</title>
+  <link rel="stylesheet" href="/console/style.css">
+  <script src="/console/app.js" defer></script>
+  <link rel="stylesheet" href="/console/dashboard.css">
+  <script src="/console/dashboard.js" defer></script>
+  <script src="/console/operations.js" defer></script>
+  <script src="/console/decision.js" defer></script>
+  <script src="/console/enrollment.js" defer></script>
+  <script src="/console/connections.js" defer></script>
+</head>
+<body class="signed-out">
+  <a class="skip" href="#main">Skip to content</a>
+  <aside class="sidebar" aria-label="Workspace sidebar">
+    <div class="brand">
+      <span class="brand-mark" data-icon="brand" aria-hidden="true"></span>
+      <span class="brand-name"><strong>Soulsteads</strong><span>Agent Gateway</span></span>
+    </div>
+    <button id="nav-toggle" class="nav-toggle secondary" type="button" aria-expanded="false" aria-controls="console-nav" hidden>
+      <span data-icon="menu" aria-hidden="true"></span><span id="nav-toggle-title">Dashboard</span>
+    </button>
+    <nav id="console-nav" class="rail" aria-label="Console sections" hidden>
+        <div class="nav-group">
+          <span class="nav-label">Workspace</span>
+          <a href="#dashboard" data-section="dashboard" data-icon="layout">Dashboard</a>
+          <a href="#routes" data-section="routes" data-icon="routes">Effective routes</a>
+        </div>
+        <div class="nav-group">
+          <span class="nav-label">Access</span>
+          <a href="#approvals" data-section="approvals" data-icon="stamp">Approvals</a>
+          <a href="#keys" data-section="keys" data-icon="key">Workload keys</a>
+          <a href="#user-admin" data-section="user-admin" data-icon="users">Users</a>
+        </div>
+        <div class="nav-group">
+          <span class="nav-label">Policy</span>
+          <a href="#rules-admin" data-section="rules-admin" data-icon="shield">Request policy</a>
+          <a href="#decision-admin" data-section="decision-admin" data-icon="cpu">Decision models</a>
+        </div>
+        <div class="nav-group">
+          <span class="nav-label">Integrations</span>
+          <a href="#connections" data-section="connections" data-icon="link">Connections</a>
+          <a href="#providers" data-section="providers" data-icon="plug">Providers</a>
+        </div>
+        <div class="nav-group">
+          <span class="nav-label">Evidence</span>
+          <a href="#receipts" data-section="receipts" data-icon="receipt">Operation receipts</a>
+          <a href="#audit" data-section="audit" data-icon="list">Audit log</a>
+        </div>
+    </nav>
+  </aside>
+  <div class="app-surface">
+    <header class="top">
+      <div class="top-inner">
+        <div class="console-context"><h1 id="console-title">Operator console</h1><span id="section-context" hidden></span></div>
+        <div class="actions" id="session-controls" hidden>
+          <button id="refresh" type="button" class="secondary" data-icon="refresh">Refresh inventory</button>
+          <span id="identity"></span>
+          <button id="lock" type="button" class="secondary" data-icon="logout">Sign out</button>
+        </div>
+      </div>
+    </header>
+    <main id="main" tabindex="-1">
+      <p id="notice" aria-live="polite" role="status"></p>
+      <div id="auth-intro" class="auth-intro">
+        <h2>Gateway access</h2>
+        <p>Sign in to manage workload access and review gateway activity.</p>
+      </div>
+      <section class="card sign-in" id="unlock" hidden>
+        <h2>Sign in with an admin key</h2>
+        <form id="connect" class="auth-form" autocomplete="off">
+          <label for="admin-key">Gateway admin key</label>
+          <input id="admin-key" type="password" required autocomplete="off" spellcheck="false"><button type="submit">Sign in</button>
+        </form>
+      </section>
+      <section class="card sign-in" id="auth-panel" aria-label="Account access" hidden></section>
+      <div id="workspace" class="workspace" hidden>
+        <div class="panels">
+          <section class="page" id="dashboard" hidden><div id="dashboard-content"></div></section>
+          <section class="page" id="routes" hidden>
+            <div class="page-heading">
+              <div><h2>Effective routes</h2><p>Inspect the access and review controls applied to each agent operation.</p></div>
+              <span id="route-count" class="badge"></span>
+            </div>
+            <div class="route-filters surface">
+              <div><label for="effective-agent">Agent</label><select id="effective-agent"></select></div>
+              <div><label for="effective-search">Find an operation</label><div class="search-field"><span data-icon="search" aria-hidden="true"></span><input id="effective-search" type="search" placeholder="Operation or destination" autocomplete="off"></div></div>
+            </div>
+            <div id="effective-modes" class="route-modes" role="group" aria-label="Filter by access mode"></div>
+            <div class="surface route-table">
+              <div class="table-heading">
+                <h3>Operations</h3>
+                <span id="effective-count" role="status"></span>
+              </div>
+              <div class="route-columns" aria-hidden="true"><span>Operation / destination</span><span>Execution mode</span><span>Review controls</span></div>
+              <ul class="items" id="effective-list" aria-label="Effective operations"></ul>
+            </div>
+            <details class="surface route-details"><summary>Configured route controls</summary><ul class="items" id="route-list"></ul></details>
+          </section>
+          <section class="card" id="approvals" hidden>
+            <div class="page-heading"><div><h2>Approvals</h2><p>Inspect the exact request before deciding. Request previews may contain sensitive data.</p></div><span id="approval-count" class="badge"></span></div>
+            <ul class="items" id="approval-list"></ul>
+            <div id="approval-detail" class="detail" hidden>
+              <h3 id="detail-title" tabindex="-1">Request preview</h3>
+              <pre id="preview" tabindex="0" aria-label="Exact request"></pre>
+              <div class="actions"><button id="approve" type="button">Approve once</button><button id="deny" type="button" class="danger">Deny</button><button id="close-preview" type="button" class="secondary">Close preview</button></div>
+            </div>
+          </section>
+          <section class="card" id="keys" hidden>
+            <div class="page-heading"><div><h2>Workload keys</h2><p>Issue and revoke scoped credentials for configured agents.</p></div><span id="key-count" class="badge"></span></div>
+            <form id="issue" class="editor-surface">
+              <h3>Issue a key</h3><p>Deliver the one-time token over a trusted channel.</p>
+              <label for="agent">Agent identity</label><select id="agent" required></select>
+              <fieldset><legend>Allowed operations</legend><div id="scopes" class="scopes"></div></fieldset>
+              <label for="ttl">Lifetime in seconds</label>
+              <div class="actions"><input id="ttl" type="number" required min="1" max="3600" value="300"><button id="issue-button" data-icon="plus" type="submit">Issue key</button></div>
+            </form>
+            <div id="issued" class="detail" hidden><label for="new-key">New workload key</label><textarea id="new-key" readonly rows="2" spellcheck="false"></textarea><button id="dismiss" type="button" class="secondary">Hide key</button></div>
+            <h3>Active keys</h3><ul class="items" id="key-list"></ul>
+            <details id="enrollment-controls" hidden>
+              <summary>Workload enrollment</summary>
+              <p>Review requests from workloads with a trusted client certificate. Approve only after checking the leaf certificate fingerprint through an independent channel.</p>
+              <button id="refresh-enrollments" class="secondary" type="button">Refresh enrollment requests</button>
+              <p id="enrollment-status" role="status"></p>
+              <ul class="items" id="enrollment-list" aria-label="Workload enrollment requests"></ul>
+              <form id="enrollment-review" class="detail" autocomplete="off" hidden>
+                <h3 id="enrollment-review-title" tabindex="-1">Review enrollment</h3>
+                <p id="enrollment-review-pin" class="certificate-fingerprint"></p>
+                <label for="enrollment-verified">Independently verified certificate SHA-256</label>
+                <input id="enrollment-verified" type="text" required pattern="[A-Fa-f0-9]{64}" maxlength="64" spellcheck="false" autocomplete="off">
+                <div class="actions controls">
+                  <button type="submit">Approve enrollment</button>
+                  <button id="close-enrollment-review" class="secondary" type="button">Close review</button>
+                </div>
+              </form>
+            </details>
+            <details id="identity-controls" hidden>
+              <summary>Emergency identity suspension</summary>
+              <ul class="items" id="identity-list" aria-label="Workload and operator identities"></ul>
+            </details>
+          </section>
+          <section class="card" id="rules-admin" hidden>
+            <div class="page-heading"><div><h2>Request policy</h2><p>Default and agent rules both apply to configured routes. A matching deny blocks the operation.</p></div></div>
+            <div class="editor-surface">
+              <label for="default-mode">Default policy</label>
+              <select id="default-mode" disabled><option value="none">No default ruleset</option><option value="allowlist">Allowlist</option><option value="denylist">Denylist</option></select>
+              <div id="rule-agents"></div>
+              <div id="policy-agent-controls">
+                <label for="rules-agent">Agent</label>
+                <div class="actions"><select id="rules-agent" disabled></select><button id="add-agent" type="button" class="secondary" disabled>Add agent policy</button></div>
+              </div>
+            </div>
+            <div class="actions controls">
+              <button id="validate-rules" type="button" class="secondary" disabled>Validate draft</button>
+              <button id="save-rules" type="button" disabled>Apply policy</button>
+              <button id="reload-rules" type="button" class="secondary">Reload saved rules</button>
+            </div>
+            <p id="rules-status" role="status"></p>
+            <ul id="rule-impact" class="items" aria-label="Request rule changes"></ul>
+            <details id="policy-history" hidden>
+              <summary>Revision history</summary>
+              <label for="revision">Previous revision</label>
+              <div class="actions"><select id="revision" disabled></select><button id="restore" type="button" class="secondary" disabled>Load for rollback</button><button id="older-revisions" type="button" class="secondary" hidden>Load older revisions</button></div>
+            </details>
+          </section>
+          <section class="card" id="decision-admin" hidden>
+            <div class="page-heading"><div><h2>Decision models</h2><p>Set the local classifier and choose which automatic operations require a model review.</p></div><span id="decision-revision" class="badge"></span></div>
+            <fieldset id="decision-config" disabled>
+              <legend>Classifier connection</legend>
+              <label class="check"><input id="decision-enabled" type="checkbox"> Use a decision model</label>
+              <div id="decision-connection" hidden>
+                <label for="decision-backend">Backend</label>
+                <select id="decision-backend"><option value="openai">OpenAI-compatible</option><option value="router">Semantic Router preview</option></select>
+                <label for="decision-endpoint">Local endpoint</label>
+                <input class="decision-wide" id="decision-endpoint" type="url" maxlength="512" spellcheck="false" placeholder="http://127.0.0.1:8000/v1/chat/completions">
+                <label for="decision-name">Model or entrypoint</label>
+                <input class="decision-wide" id="decision-name" type="text" maxlength="128" spellcheck="false">
+                <label for="decision-timeout">Timeout (ms)</label>
+                <input id="decision-timeout" type="number" min="100" max="5000" step="1">
+                <label id="decision-thinking-row" class="check"><input id="decision-thinking" type="checkbox"> Disable thinking for compatible models</label>
+                <div id="decision-router-config" hidden>
+                  <p>The gateway supplies the authentication token for its configured preview endpoint.</p>
+                  <label for="decision-router-hash">Router configuration hash</label>
+                  <input class="decision-wide" id="decision-router-hash" type="text" maxlength="64" spellcheck="false">
+                  <fieldset>
+                    <legend>Map router selections to verdicts</legend>
+                    <div id="decision-outcomes"></div>
+                    <button id="decision-add-outcome" type="button" class="secondary">Add selection</button>
+                  </fieldset>
+                </div>
+              </div>
+            </fieldset>
+            <h3>Agent operations</h3>
+            <label for="decision-agent">Agent</label>
+            <select id="decision-agent" disabled></select>
+            <div id="decision-operations"></div>
+            <div class="actions controls">
+              <button id="decision-preview" type="button" class="secondary" disabled>Preview changes</button>
+              <button id="decision-test" type="button" class="secondary" disabled>Run synthetic test</button>
+              <button id="decision-apply" type="button" disabled>Apply settings</button>
+              <button id="decision-reload" type="button" class="secondary">Reload saved settings</button>
+            </div>
+            <p id="decision-status" role="status"></p>
+            <ul id="decision-impact" class="items" aria-label="Decision setting changes"></ul>
+            <details id="decision-history" hidden>
+              <summary>Revision history</summary>
+              <label for="decision-history-revision">Previous revision</label>
+              <div class="actions">
+                <select id="decision-history-revision"></select>
+                <button id="decision-restore" type="button" class="secondary">Load for rollback</button>
+                <button id="decision-older" type="button" class="secondary" hidden>Load older revisions</button>
+              </div>
+            </details>
+          </section>
+          <section class="card" id="user-admin" hidden>
+            <div class="page-heading"><div><h2>Local users</h2><p>Manage password accounts and their roles. Assign SSO users in the gateway’s SSO configuration.</p></div></div>
+            <form id="user-form" class="user-row">
+              <label>Username <input name="username" required maxlength="64" autocomplete="username"></label>
+              <label>Password <input name="password" type="password" required minlength="12" maxlength="512" autocomplete="new-password"></label>
+              <label>Role <select name="role"><option>viewer</option><option>operator</option><option>owner</option></select></label>
+              <button>Add user</button>
+            </form>
+            <div id="users"></div>
+          </section>
+          <section class="card" id="connections" hidden>
+            <div class="page-heading"><div><h2>Connections</h2><p>Connect supported accounts and control which agents can use them.</p></div></div>
+            <div class="actions">
+              <span id="connect-providers" class="actions"></span>
+              <button id="refresh-connections" data-icon="refresh" type="button" class="secondary">Refresh connections</button>
+            </div>
+            <p id="connection-status" role="status"></p>
+            <div id="connection-callback-link"></div>
+            <ul class="items" id="connected-account-list"></ul>
+          </section>
+          <section class="card" id="providers" hidden>
+            <div class="page-heading"><div><h2>Providers</h2><p>Enroll the provider identities configured for this gateway.</p></div></div>
+            <button id="refresh-providers" data-icon="refresh" type="button" class="secondary">Refresh enrollments</button>
+            <p id="provider-status" role="status"></p>
+            <h3>OAuth connections</h3><ul class="items" id="oauth-providers"></ul>
+            <h3>Web accounts</h3><ul class="items" id="web-providers"></ul>
+            <h3>Credential autofill</h3>
+            <p>Allow the gateway to attach a vault credential to requests for a configured operation.</p>
+            <button id="refresh-autofill" data-icon="refresh" type="button" class="secondary">Refresh autofill</button>
+            <p id="autofill-status" role="status"></p>
+            <ul class="items" id="autofill-routes" aria-label="Credential autofill operations"></ul>
+          </section>
+          <section class="card" id="receipts" hidden>
+            <div class="page-heading"><div><h2>Operation receipts</h2><p>Check the provider’s record before resolving an uncertain change.</p></div></div>
+            <label for="receipts-filter">Show operations</label>
+            <div class="actions"><select id="receipts-filter"><option value="uncertain">Needs reconciliation</option><option value="">All outcomes</option></select>
+              <button type="button" class="secondary" id="receipts-refresh" data-icon="refresh">Refresh receipts</button></div>
+            <p role="status" id="receipts-status"></p>
+            <ul class="items" id="receipts-list"></ul>
+            <button type="button" class="secondary" id="receipts-next" hidden>Load older receipts</button>
+          </section>
+          <section class="card" id="audit" hidden>
+            <div class="page-heading"><div><h2>Audit log</h2><p>Inspect recorded gateway decisions and export audit evidence.</p></div></div>
+            <div class="actions"><button id="audit-reload" data-icon="refresh" type="button" class="secondary">Reload events</button><button id="audit-export" data-icon="download" type="button" class="secondary">Export JSON Lines</button></div>
+            <p id="audit-status" role="status"></p>
+            <ul class="items" id="audit-list"></ul>
+            <button id="audit-next" type="button" class="secondary" hidden>Load more events</button>
+          </section>
+        </div>
+      </div>
+    </main>
+  </div>
+</body>
+</html>

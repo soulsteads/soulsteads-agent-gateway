@@ -1,0 +1,72 @@
+# Install as a systemd service
+
+The installer starts a managed gateway with a local operator console and two public, read-only GitHub demo operations. It installs a private bootstrap credential and stores operator accounts, policy revisions, and audit history in SQLite. Choose a user service for an individual trial. Use a system service when a machine administrator should manage its lifetime and files.
+
+## Start the service
+
+Run from the checkout on Linux with systemd 247 or newer, Bash, OpenSSL, and the standard Linux file utilities. The user installer needs a running user manager. If you have a verified executable, pass its path. Otherwise the installer looks for a release executable in the checkout or on your PATH, then tries a locked release build with Cargo.
+
+```sh
+scripts/install-service.sh --user install
+```
+
+For a machine-managed installation, run the script with administrator privileges. When installing from source, the installer builds as the invoking user when invoked through sudo.
+
+```sh
+sudo scripts/install-service.sh --system install
+```
+
+| | User service | System service |
+|---|---|---|
+| Console | http://127.0.0.1:8081/console | http://127.0.0.1:9081/console |
+| Demo workload | http://127.0.0.1:8080 | http://127.0.0.1:9080 |
+| Config and bootstrap key | `${XDG_CONFIG_HOME:-$HOME/.config}/soulsteads-agent-gateway/` | `/etc/soulsteads-agent-gateway/` |
+| State | `${XDG_STATE_HOME:-$HOME/.local/state}/soulsteads-agent-gateway/` | `/var/lib/soulsteads-agent-gateway/` |
+| Private admin socket | `$XDG_RUNTIME_DIR/soulsteads-agent-gateway/admin.sock` | `/run/soulsteads-agent-gateway/admin.sock` |
+
+The two modes use separate configuration, credentials, state and ports. The system unit uses an isolated service identity with systemd-managed state and runtime permissions. Both modes bind to loopback. The systemd unit loads the bootstrap secret from a credential file. The installer prints the path and leaves the key out of its output.
+
+Use a private terminal to retrieve the bootstrap key when the console asks you to create the first owner.
+
+```sh
+# User service
+cat -- "${XDG_CONFIG_HOME:-$HOME/.config}/soulsteads-agent-gateway/bootstrap-key"
+
+# System service
+sudo cat -- /etc/soulsteads-agent-gateway/bootstrap-key
+```
+
+After you create the owner, sign in with the owner account. The bootstrap key applies only to first-time setup. A later installer run keeps the key and the existing account database.
+
+## Complete a first request
+
+Open **Workload keys** in the console. Select **demo-reader**, select **rust-repo**, issue a key, and copy it. In a Bash terminal, enter the key at the hidden prompt. Set the port to `9080` for the system service.
+
+```sh
+gateway_port=8080
+read -r -s -p 'Workload key: ' gateway_workload_key
+printf '\n'
+printf 'Authorization: Bearer %s\n' "$gateway_workload_key" |
+  curl --fail --silent --show-error --header @- \
+    "http://127.0.0.1:${gateway_port}/v1/proxy/rust-repo"
+unset gateway_workload_key
+```
+
+A successful response describes the public `rust-lang/rust` repository. The machine running the gateway needs DNS and HTTPS access to the GitHub API.
+
+## Maintain the service
+
+- Repeat installation to restore the installer-managed files. An unchanged executable and unit keep running without a restart.
+- Use `scripts/install-service.sh --user update /absolute/path/to/verified-binary` to replace the executable. For the system service use `sudo scripts/install-service.sh --system update /absolute/path/to/verified-binary`. Updates restart a running service when its executable or unit changes. If systemd reports a failed activation, the installer restores the earlier managed files. Renew workload keys and sign in again after a restart.
+- Edit `gateway.json` in the configuration directory and restart the unit to load static changes. Use the operator console for live policy revisions.
+- Inspect a user service with `systemctl --user status soulsteads-agent-gateway.service` and `journalctl --user -u soulsteads-agent-gateway.service`. For a system service use `sudo systemctl status soulsteads-agent-gateway.service` and `sudo journalctl -u soulsteads-agent-gateway.service`.
+- A user service follows the user manager’s lifetime. If local policy permits running after logout and at boot, enable lingering for the owning account with `loginctl enable-linger "$USER"`.
+- Run `scripts/install-service.sh --user uninstall` or `sudo scripts/install-service.sh --system uninstall`. This stops and disables the unit and removes the managed executable. Configuration, the bootstrap file, and persistent state stay in place for a reinstall. Back up the database before rolling back or moving to a different host. [Encrypted backup and recovery](recovery.md)
+
+## Prepare a team deployment
+
+The installer sets up a local demo. Keep the operator listener on loopback and use the private socket with an explicitly trusted ingress. Keep workloads in an independently restricted network namespace, configure a dedicated workload CA and mTLS listener, and assign each workload only its required routes. Use scoped custody and managed operator authentication before enabling production. [Restricted deployment](containers.md#restricted-docker-deployment) · [Operator SSO](operator-console.md#operator-sso)
+
+Use a systemd drop-in for deployment-specific changes. The demo clears inherited TLS and SSO variables so installation consistently opens the local console. A deliberate deployment override can clear the unit’s `UnsetEnvironment` list and specify the exact TLS and SSO inputs. Keep the bootstrap secret in a systemd credential file. Confirm filesystem permissions and service sandbox access for CA bundles, plugin sockets, and other trusted dependencies in the final deployment.
+
+Run `scripts/test-install-service.sh target/debug/soulsteads-agent-gateway` after building to check both lifecycle scripts and unit syntax without touching installed services. Add `--live` with an available user manager and GitHub HTTPS access to verify startup, bootstrap, the private admin socket, and the first demo read using a unique disposable unit.

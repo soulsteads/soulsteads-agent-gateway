@@ -1,0 +1,322 @@
+const {chromium} = require('playwright');
+const assert = require('node:assert/strict');
+const {readFile, writeFile, mkdir, mkdtemp, rm} = require('node:fs/promises');
+const {spawn} = require('node:child_process');
+const {once} = require('node:events');
+const {tmpdir} = require('node:os');
+const {join, resolve} = require('node:path');
+const http = require('node:http');
+
+const gateway = resolve(process.argv[2] ?? 'target/debug/soulsteads-agent-gateway');
+const issuer = 'https://fixture-idp.test/tenant';
+let admin, agent;
+const password = 'fixture-local-owner-password';
+const key = 'fixture-admin-key-that-has-more-than-32-bytes';
+const trustedProxy = http.createServer((incoming, outgoing) => {
+  const subject = incoming.headers.cookie?.match(/test-subject=([-a-z]+)/)?.[1];
+  if (!subject) { outgoing.writeHead(401).end(); return; }
+  const headers = {...incoming.headers};
+  for (const suffix of ['key', 'issuer', 'subject']) delete headers['x-soulsteads-sso-' + suffix];
+  if (incoming.url === '/v1/auth/sso') Object.assign(headers, {
+    'x-soulsteads-sso-key': 'fixture-proxy-key-that-has-more-than-32-bytes',
+    'x-soulsteads-sso-issuer': issuer,
+    'x-soulsteads-sso-subject': subject,
+  });
+  const request = http.request(admin + incoming.url, {method: incoming.method, headers}, response => {
+    outgoing.writeHead(response.statusCode, response.headers);
+    response.pipe(outgoing);
+  });
+  request.on('error', () => {
+    if (!outgoing.headersSent) outgoing.writeHead(502);
+    outgoing.end();
+  });
+  incoming.pipe(request);
+});
+const confirm = p => p.once('dialog', dialog => dialog.accept());
+const waitStatus = (p, id, message) => p.locator('#' + id).filter({hasText: message}).waitFor();
+async function nav(p, name) {
+  const disclosure = p.locator('#nav-toggle');
+  if (await disclosure.isVisible() && await disclosure.getAttribute('aria-expanded') === 'false') await disclosure.click();
+  await p.getByRole('navigation').getByRole('link', {name, exact: true}).click();
+}
+
+async function axe(page, title) {
+  const source = await readFile(require.resolve('axe-core/axe.min.js'), 'utf8');
+  const violations = await page.evaluate(async source => {
+    (0,eval)(source);
+    return (await axe.run()).violations.map(item => ({id: item.id, nodes: item.nodes.map(n => n.target)}));
+  }, source);
+  assert.deepEqual(violations, [], title);
+}
+
+function launchGateway(fixture) {
+  const env = {
+    ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GATEWAY_'))),
+    GATEWAY_ADMIN_BIND: '127.0.0.1:0',
+    GATEWAY_AGENT_BIND: '127.0.0.1:0',
+    GATEWAY_OPERATOR_DB: join(fixture, 'operator.sqlite'),
+    GATEWAY_ADMIN_KEY: key,
+    GATEWAY_OPERATOR_SSO_KEY: 'fixture-proxy-key-that-has-more-than-32-bytes',
+    GATEWAY_OPERATOR_SSO_CONFIG: join(fixture, 'sso.json'),
+    RUST_LOG: 'info',
+  };
+  const child = spawn(gateway, [join(fixture, 'gateway.json')], {env, stdio: ['ignore', 'pipe', 'pipe']});
+  let log = '';
+  const ready = new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => reject(new Error('Gateway startup timed out.\n' + log)), 8000);
+    const append = chunk => {
+      log += chunk.toString();
+      const addresses = log.replace(/\u001b\[[0-9;]*m/g, '').match(/admin=(127\.0\.0\.1:\d+).*?agent=(127\.0\.0\.1:\d+)/);
+      if (!addresses) return;
+      clearTimeout(timeout);
+      [admin, agent] = addresses.slice(1).map(addr => 'http://' + addr);
+      resolve();
+    };
+    child.stdout.on('data', append);
+    child.stderr.on('data', append);
+    child.once('error', error => { clearTimeout(timeout); reject(error); });
+    child.once('exit', code => {
+      clearTimeout(timeout);
+      reject(new Error(`Gateway exited with code ${code}.\n${log}`));
+    });
+  });
+  return {child, ready};
+}
+
+async function stopGateway(process) {
+  if (!process || process.exitCode !== null || process.signalCode !== null || !process.pid) return;
+  const exited = once(process, 'exit');
+  process.kill('SIGTERM');
+  await exited;
+}
+
+(async () => {
+  const fixture = await mkdtemp(join(tmpdir(), 'soulsteads-console-test-'));
+  const artifacts = process.argv[3] ? resolve(process.argv[3]) : await mkdtemp(join(tmpdir(), 'soulsteads-console-screenshots-'));
+  let running;
+  let browser;
+  try {
+    await mkdir(artifacts, {recursive:true});
+    await writeFile(join(fixture, 'gateway.json'), JSON.stringify({
+      decision_model: {endpoint:'http://127.0.0.1:1/v1/chat/completions', model:'fixture-classifier'},
+      agent_reviews: {'browser-worker':{lookup:{deny_on:['confidential']}}},
+      plugins: {'fixture-verdict':{socket:join(fixture, 'plugin.sock')}},
+      routes: {
+        lookup: {
+          method:'GET',
+          url:'https://example.com/v1/items',
+          data_policy:{response:{ok:[true]}},
+          plugins:{response:['fixture-verdict']}
+        },
+        update: {method:'POST', url:'https://example.com/v1/items'}
+      },
+      agents: {'browser-worker':['lookup','update']},
+    }));
+    await writeFile(join(fixture, 'sso.json'), JSON.stringify({issuer, subjects:{'sso-viewer-test':'viewer'}}), {mode:0o600});
+    running = launchGateway(fixture);
+    await running.ready;
+    trustedProxy.listen(0, '127.0.0.1');
+    await once(trustedProxy, 'listening');
+    browser = await chromium.launch({
+      executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE,
+      args: ['--no-sandbox']
+    });
+    const page = await browser.newPage({viewport:{width:1365,height:900}, acceptDownloads:true});
+    page.setDefaultTimeout(8000);
+    const pageErrors = [];
+    page.on('pageerror', error => pageErrors.push(error.message));
+    await page.goto(admin + '/console');
+    await page.getByRole('button', {name:'Create owner account'}).waitFor();
+    await page.getByText('Where to find the bootstrap key',{exact:true}).click();
+    await page.getByText('/etc/soulsteads-agent-gateway/bootstrap-key',{exact:true}).waitFor();
+    await axe(page, 'first-time setup');
+    await page.screenshot({path:join(artifacts, 'console-setup.png'), fullPage:true});
+    await page.locator('#auth-panel').getByLabel('Username').fill('local-owner');
+    await page.locator('#auth-panel').getByLabel('Password', {exact:true}).fill(password);
+    await page.getByLabel('Bootstrap key').fill(key);
+    await page.getByRole('button', {name:'Create owner account'}).click();
+    await waitStatus(page, 'notice', 'Owner account created.');
+    await page.getByRole('navigation').getByRole('link',{name:'Dashboard',exact:true}).waitFor();
+    assert.equal(await page.getByRole('navigation').getByRole('link',{name:'Dashboard',exact:true}).getAttribute('aria-current'), 'location');
+    await nav(page, 'Effective routes');
+    const operations = page.getByRole('list', {name:'Effective operations'});
+    await operations.getByText('update', {exact:true}).waitFor();
+    await operations.getByText('Model review required', {exact:true}).waitFor();
+    await page.getByRole('button', {name:/^Human approval/}).click();
+    assert.equal(await operations.getByText('lookup', {exact:true}).count(),0);
+    await operations.getByText('update', {exact:true}).waitFor();
+    await page.getByRole('button', {name:/^All operations/}).click();
+    const search = page.getByRole('searchbox', {name:'Find an operation'});
+    await search.fill('lookup');
+    assert.equal(await operations.getByText('update', {exact:true}).count(),0);
+    await operations.getByText('lookup', {exact:true}).waitFor();
+    await search.clear();
+    await page.getByText('Configured route controls', {exact:true}).click();
+    await page.getByText('Response plugins · fixture-verdict', {exact:true}).waitFor();
+    await axe(page, 'desktop effective routes');
+    await page.mouse.move(2, 2);
+    await page.screenshot({path:join(artifacts, 'console-desktop.png')});
+
+    await nav(page, 'Workload keys');
+    await page.getByLabel(/update/).check();
+    await page.getByRole('button',{name:'Issue key'}).click();
+    const keyField = page.getByLabel('New workload key');
+    await keyField.waitFor();
+    const workloadKey = await keyField.inputValue();
+    assert.match(workloadKey, /^agk_/);
+    await nav(page, 'Approvals');
+    const queued = await page.request.post(agent + '/v1/proxy/update', {
+      data:{fixture:'approval-marker'}, headers:{Authorization:'Bearer ' + workloadKey},
+    });
+    assert.equal(queued.status(), 428);
+    await page.getByRole('button',{name:'Refresh inventory'}).click();
+    const inspectButton = page.getByRole('button',{name:'Inspect'});
+    await inspectButton.focus();
+    await page.keyboard.press('Enter');
+    await page.getByRole('heading',{name:'Request preview'}).waitFor();
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'detail-title');
+    await page.getByLabel('Exact request').filter({hasText:'approval-marker'}).waitFor();
+    confirm(page);
+    await page.getByRole('button',{name:'Approve once'}).click();
+    await waitStatus(page, 'notice', 'Approved for one use');
+    await page.getByText(/Approved, awaiting use/).waitFor();
+
+    await nav(page, 'Request policy');
+    await page.getByLabel('Default policy').selectOption('denylist');
+    await page.getByRole('button',{name:'Add rule',exact:true}).click();
+    await page.getByLabel('Action').selectOption('deny');
+    await page.getByLabel('Path regex').fill('(');
+    const validate = page.getByRole('button',{name:'Validate draft'});
+    await validate.click();
+    await waitStatus(page, 'rules-status', 'invalid or over-complex regex');
+    assert(await page.getByRole('button',{name:'Apply policy'}).isDisabled());
+    await page.getByLabel('Path regex').fill('/v1/items');
+    await page.getByLabel('HTTP methods').fill('POST');
+    await page.setViewportSize({width:320,height:800});
+    await page.evaluate(() => scrollTo(0, 0));
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+    await axe(page, '320px owner policy editor');
+    await page.screenshot({path:join(artifacts, 'console-policy-mobile.png'), fullPage:true});
+    await page.setViewportSize({width:1365,height:900});
+    await validate.click();
+    await waitStatus(page, 'rules-status', 'Draft validated');
+    await page.getByText('Blocked by request rules', {exact:true}).waitFor();
+    confirm(page);
+    await page.getByRole('button',{name:'Apply policy'}).click();
+    await waitStatus(page, 'rules-status', 'Policy applied as revision 1.');
+    const denied = await page.request.post(agent + '/v1/proxy/update', {
+      data:{fixture:'approval-marker'}, headers:{Authorization:'Bearer ' + workloadKey},
+    });
+    assert.equal(denied.status(), 403);
+    await nav(page, 'Effective routes');
+    await operations.getByText('Blocked by agent or request policy',{exact:true}).waitFor();
+    await nav(page, 'Request policy');
+    const history = page.locator('#policy-history');
+    await history.getByText('Revision history',{exact:true}).click();
+    await history.getByLabel('Previous revision').selectOption('0');
+    await history.getByRole('button',{name:'Load for rollback'}).click();
+    await waitStatus(page, 'rules-status', 'Rollback draft for revision 0.');
+    await validate.click();
+    await waitStatus(page, 'rules-status', 'Draft validated');
+    confirm(page);
+    await page.getByRole('button',{name:'Apply rollback'}).click();
+    await waitStatus(page,'rules-status','Revision 0 restored as revision 2.');
+    await nav(page, 'Workload keys');
+    await page.getByText('Emergency identity suspension', {exact:true}).click();
+    const workloadIdentity = page.locator('#identity-list').getByRole('listitem').filter({hasText:'browser-worker'});
+    confirm(page);
+    await workloadIdentity.getByRole('button', {name:'Suspend', exact:true}).click();
+    await waitStatus(page, 'notice', 'Identity suspended.');
+    await page.locator('#key-list').getByText(/Issued by local-owner · Suspended/).waitFor();
+    assert.equal((await page.request.post(agent + '/v1/proxy/update', {
+      data:{fixture:'approval-marker'}, headers:{Authorization:'Bearer ' + workloadKey},
+    })).status(), 403);
+    confirm(page);
+    await workloadIdentity.getByRole('button', {name:'Resume', exact:true}).click();
+    await waitStatus(page, 'notice', 'Identity resumed.');
+
+    await nav(page, 'Audit log');
+    await page.getByRole('button',{name:'Reload events'}).click();
+    await page.getByText(/POST \/v1\/rules\/rollback/).first().waitFor();
+    const downloadPending = page.waitForEvent('download');
+    await page.getByRole('button',{name:'Export JSON Lines'}).click();
+    const download = await downloadPending;
+    const records = (await readFile(await download.path(), 'utf8')).trim().split('\n').map(JSON.parse);
+    assert(records.some(record => record.action.includes('/rollback/') && record.status === 200));
+    assert(!JSON.stringify(records).includes('approval-marker'));
+    assert(!JSON.stringify(records).includes(workloadKey));
+
+    await nav(page, 'Providers');
+    await page.getByText('No configured connections.').first().waitFor();
+    await nav(page, 'Users');
+    await page.locator('#users').getByText('local-owner',{exact:true}).waitFor();
+    await page.locator('#user-form').getByLabel('Username').fill('fixture-reviewer');
+    await page.locator('#user-form').getByLabel('Password').fill('fixture-reviewer-password');
+    await page.locator('#user-form').getByLabel('Role').selectOption('operator');
+    await page.getByRole('button',{name:'Add user'}).click();
+    await waitStatus(page, 'notice', 'User added.');
+    await page.locator('#users').getByText('fixture-reviewer',{exact:true}).waitFor();
+    await nav(page, 'Workload keys');
+    confirm(page);
+    await page.getByRole('button',{name:'Revoke',exact:true}).click();
+    await waitStatus(page, 'notice', 'Workload key revoked.');
+    const revoked = await page.request.post(agent + '/v1/proxy/update', {
+      data:{fixture:'approval-marker'}, headers:{Authorization:'Bearer ' + workloadKey},
+    });
+    assert.equal(revoked.status(),401);
+    assert.deepEqual(pageErrors, []);
+
+    const direct = await page.request.post(admin + '/v1/auth/sso', {headers:{
+      'x-soulsteads-sso-request':'1',
+      'x-soulsteads-sso-subject':'sso-viewer-test',
+    }});
+    assert.equal(direct.status(), 401);
+    const proxy = 'http://127.0.0.1:' + trustedProxy.address().port;
+    const mobile = await browser.newPage({viewport:{width:360,height:800}, isMobile:true, hasTouch:true});
+    mobile.setDefaultTimeout(8000);
+    await mobile.context().addCookies([{name:'test-subject',value:'sso-viewer-test',url:proxy}]);
+    await mobile.goto(proxy + '/console');
+    await mobile.getByRole('button',{name:'Sign in with SSO'}).click();
+    await mobile.getByText('sso:sso-viewer-test · viewer').waitFor();
+    const mobileNav = mobile.locator('#nav-toggle');
+    await mobileNav.click();
+    assert.equal(await mobile.getByRole('navigation').getByRole('link').count(),3);
+    await mobile.getByRole('navigation').getByRole('link', {name:'Dashboard',exact:true}).focus();
+    await mobile.keyboard.press('Escape');
+    assert.equal(await mobileNav.getAttribute('aria-expanded'),'false');
+    assert.equal(await mobile.evaluate(() => document.activeElement.id),'nav-toggle');
+    await nav(mobile, 'Effective routes');
+    assert.equal(await mobileNav.getAttribute('aria-expanded'),'false');
+    assert(await mobile.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+    await axe(mobile, 'mobile effective routes');
+    await mobile.screenshot({path:join(artifacts, 'console-viewer-mobile.png')});
+    await nav(mobile,'Request policy');
+    await waitStatus(mobile,'rules-status','Policy revision 2 · read-only.');
+    assert(await mobile.getByRole('button',{name:'Apply policy'}).isHidden());
+    await axe(mobile, 'mobile viewer policy');
+    await mobile.getByRole('button',{name:'Sign out'}).click();
+    await waitStatus(mobile, 'notice', 'Signed out');
+    await mobile.getByRole('button',{name:'Sign in with SSO'}).waitFor();
+    await stopGateway(running.child);
+    running = launchGateway(fixture);
+    await running.ready;
+    const restarted = await browser.newPage();
+    restarted.setDefaultTimeout(8000);
+    await restarted.goto(admin + '/console');
+    await restarted.locator('#auth-panel').getByLabel('Username').fill('local-owner');
+    await restarted.locator('#auth-panel').getByLabel('Password', {exact:true}).fill(password);
+    await restarted.getByRole('button', {name:'Sign in', exact:true}).click();
+    await nav(restarted, 'Request policy');
+    await waitStatus(restarted, 'rules-status', 'Policy revision 2.');
+    const restoredHistory = restarted.locator('#policy-history');
+    await restoredHistory.getByText('Revision history',{exact:true}).click();
+    await restoredHistory.getByLabel('Previous revision').locator('option[value="1"]').waitFor({state:'attached'});
+    console.log('Browser checks passed for setup/sign-in, approval, key issue/revoke, workload suspension, policy validation/rollback/restart, audit export, provider and user views, trusted SSO assertions, and mobile viewer controls.');
+    console.log('Screenshots saved in ' + artifacts);
+  } finally {
+    await browser?.close();
+    trustedProxy.close();
+    await stopGateway(running?.child);
+    await rm(fixture, {recursive:true, force:true});
+  }
+})().catch(error => { console.error(error); process.exitCode = 1; });

@@ -1,0 +1,325 @@
+'use strict';
+
+const decisionPath = '/v1/decision-model';
+const decisionRisks = {destructive: 'Destructive', pii: 'Personal information', confidential: 'Confidential'};
+let decisionSettings = null;
+let decisionDraft = null;
+let decisionOperations = [];
+let decisionRestore = null;
+let decisionPreviewed = false;
+let decisionTested = false;
+let decisionBusy = false;
+let decisionHistory = [];
+
+function resetDecisionSettings() {
+  decisionSettings = decisionDraft = decisionRestore = null;
+  decisionOperations = decisionHistory = [];
+  decisionPreviewed = decisionTested = decisionBusy = false;
+  for (const id of ['decision-agent', 'decision-operations', 'decision-impact', 'decision-history-revision', 'decision-outcomes']) $(id).replaceChildren();
+  for (const id of ['decision-revision', 'decision-status']) $(id).textContent = '';
+  $('decision-enabled').checked = false;
+  $('decision-connection').hidden = $('decision-history').hidden = true;
+  $('decision-router-hash').value = $('decision-endpoint').value = $('decision-name').value = '';
+  updateDecisionButtons();
+}
+
+function updateDecisionButtons() {
+  const editing = Boolean(decisionDraft && !decisionBusy);
+  $('decision-config').disabled = $('decision-agent').disabled = !editing;
+  $('decision-preview').disabled = !editing;
+  $('decision-test').disabled = !editing || !$('decision-enabled').checked || !decisionPreviewed;
+  $('decision-apply').disabled = !editing || !decisionPreviewed || ($('decision-enabled').checked && !decisionTested);
+  for (const id of ['decision-restore', 'decision-history-revision', 'decision-older']) $(id).disabled = !editing || !decisionHistory.length;
+  $('decision-reload').disabled = decisionBusy;
+  for (const input of $('decision-operations').querySelectorAll('input')) input.disabled = !editing;
+}
+
+function changeDecisionDraft() {
+  decisionPreviewed = decisionTested = false;
+  if (decisionRestore !== null) {
+    decisionRestore = null;
+    $('decision-status').textContent = 'Edited historical settings will be applied as a new draft.';
+  } else {
+    $('decision-status').textContent = '';
+  }
+  $('decision-impact').replaceChildren();
+  updateDecisionButtons();
+}
+
+function decisionOutcome(selected = '', outcome = {risks: [], uncertain: false}) {
+  const group = document.createElement('div');
+  group.className = 'decision-outcome rule';
+  const modelLabel = document.createElement('label');
+  const choice = document.createElement('input');
+  choice.type = 'text';
+  choice.maxLength = 128;
+  choice.spellcheck = false;
+  choice.value = selected;
+  modelLabel.append('Router selection', choice);
+  const outcomeLabel = document.createElement('label');
+  const verdict = document.createElement('select');
+  const combinations = Object.keys(decisionRisks).reduce((sets, risk) => [...sets, ...sets.map(set => [...set, risk])], [[]]);
+  verdict.append(new Option('Uncertain', 'uncertain'));
+  for (const risks of combinations) {
+    verdict.append(new Option(risks.map(risk => decisionRisks[risk]).join(' + ') || 'Clear', risks.join(',')));
+  }
+  verdict.value = outcome.uncertain ? 'uncertain' : Object.keys(decisionRisks).filter(risk => outcome.risks.includes(risk)).join(',');
+  outcomeLabel.append('Verdict', verdict);
+  group.append(modelLabel, outcomeLabel, button('Remove selection', () => {
+    group.remove();
+    changeDecisionDraft();
+  }));
+  $('decision-outcomes').append(group);
+}
+
+function renderDecisionConnection(model = null) {
+  $('decision-enabled').checked = Boolean(model);
+  $('decision-backend').value = model?.semantic_router ? 'router' : 'openai';
+  $('decision-endpoint').value = model?.endpoint ?? '';
+  $('decision-name').value = model?.model ?? '';
+  $('decision-timeout').value = model?.timeout_ms ?? 2000;
+  $('decision-thinking').checked = Boolean(model?.disable_thinking);
+  $('decision-router-hash').value = model?.semantic_router?.config_hash ?? '';
+  $('decision-outcomes').replaceChildren();
+  for (const [selection, outcome] of Object.entries(model?.semantic_router?.outcomes ?? {})) decisionOutcome(selection, outcome);
+  showDecisionBackend();
+}
+
+function showDecisionBackend() {
+  const router = $('decision-backend').value === 'router';
+  $('decision-connection').hidden = !$('decision-enabled').checked;
+  $('decision-router-config').hidden = !router;
+  $('decision-thinking-row').hidden = router;
+  $('decision-endpoint').placeholder = router
+    ? 'http://127.0.0.1:8080/api/v1/routing/preview'
+    : 'http://127.0.0.1:8000/v1/chat/completions';
+}
+
+function decisionConnection() {
+  if (!$('decision-enabled').checked) return null;
+  const result = {
+    endpoint: $('decision-endpoint').value.trim(),
+    model: $('decision-name').value.trim(),
+    timeout_ms: Number($('decision-timeout').value),
+    disable_thinking: $('decision-thinking').checked
+  };
+  if ($('decision-backend').value === 'router') {
+    const outcomes = Object.create(null);
+    for (const group of $('decision-outcomes').children) {
+      const selection = group.querySelector('input').value.trim();
+      const verdict = group.querySelector('select').value;
+      if (!selection || Object.hasOwn(outcomes, selection)) throw new Error('Enter a unique name for each router selection.');
+      outcomes[selection] = {uncertain: verdict === 'uncertain', risks: verdict && verdict !== 'uncertain' ? verdict.split(',') : []};
+    }
+    result.semantic_router = {config_hash: $('decision-router-hash').value.trim(), outcomes};
+  }
+  return result;
+}
+
+function renderDecisionOperations() {
+  const agent = $('decision-agent').value;
+  const panel = $('decision-operations');
+  panel.replaceChildren();
+  for (const entry of decisionOperations.filter(entry => entry.agent === agent)) {
+    const name = entry.operation;
+    const fieldset = document.createElement('fieldset');
+    const legend = document.createElement('legend');
+    legend.textContent = name;
+    fieldset.append(legend);
+    const description = document.createElement('p');
+    description.textContent = [
+      modeLabels[entry.mode],
+      entry.route_review ? `Configured route vetoes ${formatDecisionRisks(entry.route_review.deny_on)}.` : '',
+      !entry.editable ? 'Agent review settings are unavailable for this operation.' : ''
+    ].filter(Boolean).join(' · ');
+    fieldset.append(description);
+    panel.append(fieldset);
+    if (!entry.editable) continue;
+    const automatic = (decisionDraft.agent_auto[agent] ?? []).includes(name);
+    const addCheck = (caption, checked, onChange) => {
+      const label = document.createElement('label');
+      label.className = 'check';
+      const check = document.createElement('input');
+      check.type = 'checkbox';
+      check.checked = checked;
+      check.addEventListener('change', () => {
+        onChange(check.checked);
+        changeDecisionDraft();
+      });
+      label.append(check, caption);
+      fieldset.append(label);
+      return check;
+    };
+    if (entry.base_mode === 'approval') {
+      addCheck('Use automatic mode with model review', automatic, checked => {
+        const operations = new Set(decisionDraft.agent_auto[agent] ?? []);
+        if (checked) operations.add(name);
+        else {
+          operations.delete(name);
+          setDecisionReview(agent, name, []);
+        }
+        if (operations.size) decisionDraft.agent_auto[agent] = [...operations];
+        else delete decisionDraft.agent_auto[agent];
+        renderDecisionOperations();
+      });
+    }
+    if (automatic || entry.base_mode === 'auto') {
+      const risks = decisionDraft.agent_reviews[agent]?.[name]?.deny_on ?? [];
+      const label = document.createElement('p');
+      label.textContent = 'Veto automatic requests with these risks';
+      fieldset.append(label);
+      for (const [risk, caption] of Object.entries(decisionRisks)) {
+        addCheck(caption, risks.includes(risk), checked => {
+          const next = new Set(decisionDraft.agent_reviews[agent]?.[name]?.deny_on ?? []);
+          if (checked) next.add(risk);
+          else next.delete(risk);
+          setDecisionReview(agent, name, [...next]);
+        });
+      }
+    }
+  }
+}
+
+function setDecisionReview(agent, operation, risks) {
+  const reviews = Object.assign(Object.create(null), decisionDraft.agent_reviews[agent]);
+  if (risks.length) reviews[operation] = {deny_on: risks};
+  else delete reviews[operation];
+  if (Object.keys(reviews).length) decisionDraft.agent_reviews[agent] = reviews;
+  else delete decisionDraft.agent_reviews[agent];
+}
+
+function formatDecisionRisks(risks = []) {
+  return risks.map(risk => decisionRisks[risk]).join(', ') || 'none';
+}
+
+function loadDecisionDraft(settings) {
+  decisionDraft = structuredClone(settings);
+  decisionDraft.agent_auto = Object.assign(Object.create(null), decisionDraft.agent_auto);
+  decisionDraft.agent_reviews = Object.assign(Object.create(null), decisionDraft.agent_reviews);
+  decisionPreviewed = decisionTested = false;
+  $('decision-impact').replaceChildren();
+  renderDecisionConnection(settings.decision_model);
+  renderDecisionOperations();
+  updateDecisionButtons();
+}
+
+async function loadDecisionSettings(context) {
+  if (context?.role !== 'owner') return;
+  $('decision-status').textContent = 'Loading saved settings…';
+  const [result, revisions] = await Promise.all([
+    api(context, decisionPath), api(context, `${decisionPath}/history`)
+  ]);
+  if (session !== context) return;
+  const selected = $('decision-agent').value;
+  decisionSettings = result.settings;
+  decisionOperations = result.operations;
+  decisionRestore = null;
+  $('decision-agent').replaceChildren(...[...new Set(decisionOperations.map(entry => entry.agent))].map(agent => new Option(agent, agent)));
+  if ([...$('decision-agent').options].some(option => option.value === selected)) $('decision-agent').value = selected;
+  $('decision-revision').textContent = `Revision ${decisionSettings.revision}`;
+  loadDecisionDraft(decisionSettings);
+  updateDecisionHistory(revisions);
+  $('decision-status').textContent = 'Saved settings loaded.';
+}
+
+function updateDecisionHistory(revisions, append = false) {
+  const previous = revisions.filter(revision => revision < decisionSettings.revision);
+  decisionHistory = append ? [...decisionHistory, ...previous] : previous;
+  $('decision-history-revision').replaceChildren(...decisionHistory.map(revision => new Option(`Revision ${revision}`, revision)));
+  $('decision-history').hidden = !decisionHistory.length;
+  $('decision-older').hidden = revisions.length < 50;
+  updateDecisionButtons();
+}
+
+function decisionAction(task) {
+  return async () => {
+    const context = session;
+    if (context?.role !== 'owner' || decisionBusy) return;
+    decisionBusy = true;
+    updateDecisionButtons();
+    try {
+      await task(context);
+    } catch (error) {
+      if (session === context) {
+        $('decision-status').textContent = error.message;
+        if (error.status === 409 || error.status === 412) {
+          decisionPreviewed = decisionTested = false;
+          $('decision-impact').replaceChildren();
+        }
+      }
+    } finally {
+      if (session === context) {
+        decisionBusy = false;
+        updateDecisionButtons();
+      }
+    }
+  };
+}
+
+function collectDecisionDraft() {
+  return {...decisionDraft, decision_model: decisionConnection()};
+}
+
+$('decision-config').addEventListener('input', () => {
+  showDecisionBackend();
+  changeDecisionDraft();
+});
+$('decision-add-outcome').addEventListener('click', () => {
+  if ($('decision-outcomes').children.length >= 16) {
+    $('decision-status').textContent = 'A router supports up to 16 selections.';
+    return;
+  }
+  decisionOutcome();
+  changeDecisionDraft();
+  $('decision-outcomes').lastElementChild.querySelector('input').focus();
+});
+$('decision-agent').addEventListener('change', renderDecisionOperations);
+$('decision-reload').addEventListener('click', decisionAction(loadDecisionSettings));
+$('decision-preview').addEventListener('click', decisionAction(async context => {
+  $('decision-status').textContent = 'Checking the draft…';
+  const result = await api(context, `${decisionPath}/preview`, {method: 'POST', body: JSON.stringify(collectDecisionDraft())});
+  if (session !== context) return;
+  decisionPreviewed = true;
+  list('decision-impact', result.operations, 'No operation changes.', item => {
+    const mode = item.mode_before === item.mode_after ? modeLabels[item.mode_after]
+      : `${modeLabels[item.mode_before]} → ${modeLabels[item.mode_after]}`;
+    const risks = `Agent vetoes ${formatDecisionRisks(item.before?.deny_on)} → ${formatDecisionRisks(item.after?.deny_on)}`;
+    const base = item.route_review ? ` · Route vetoes ${formatDecisionRisks(item.route_review.deny_on)}` : '';
+    return row(`${item.agent} · ${item.operation}`, `${mode} · ${risks}${base}`);
+  });
+  const modelChange = result.model_changed ? 'Classifier settings will change. ' : '';
+  $('decision-status').textContent = modelChange + (result.test_required ? 'Run the synthetic test before applying.' : 'Draft is ready to apply.');
+}));
+$('decision-test').addEventListener('click', decisionAction(async context => {
+  decisionTested = false;
+  $('decision-status').textContent = 'Testing a safe read and each veto category with synthetic data…';
+  const result = await api(context, `${decisionPath}/test`, {method: 'POST', body: JSON.stringify(collectDecisionDraft())});
+  if (session !== context) return;
+  decisionTested = result.passed;
+  $('decision-status').textContent = `Synthetic test ${result.passed ? 'passed' : 'failed'}. Safe read was ${result.safe}. Destructive request was ${result.destructive}, personal information was ${result.pii}, and confidential disclosure was ${result.confidential}.`;
+}));
+$('decision-apply').addEventListener('click', decisionAction(async context => {
+  const restore = decisionRestore;
+  const result = restore === null
+    ? await api(context, decisionPath, {method: 'PUT', body: JSON.stringify(collectDecisionDraft())})
+    : await api(context, `${decisionPath}/rollback/${restore}`, {method: 'POST', body: JSON.stringify({expected_revision: decisionSettings.revision})});
+  if (session !== context) return;
+  await loadDecisionSettings(context);
+  if (session !== context) return;
+  $('decision-status').textContent = restore === null
+    ? `Applied revision ${result.revision}.`
+    : `Restored revision ${restore} as revision ${result.revision}.`;
+  await refresh(context);
+}));
+$('decision-restore').addEventListener('click', decisionAction(async context => {
+  const revision = $('decision-history-revision').value;
+  const previous = await api(context, `${decisionPath}/history/${revision}`);
+  if (session !== context) return;
+  decisionRestore = Number(revision);
+  loadDecisionDraft({...previous, revision: decisionSettings.revision});
+  $('decision-status').textContent = `Loaded revision ${revision} as a rollback draft. Review the changes before applying.`;
+}));
+$('decision-older').addEventListener('click', decisionAction(async context => {
+  const revisions = await api(context, `${decisionPath}/history?before=${decisionHistory.at(-1)}`);
+  if (session === context) updateDecisionHistory(revisions, true);
+}));

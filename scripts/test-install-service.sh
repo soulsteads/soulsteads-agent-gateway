@@ -1,0 +1,189 @@
+#!/usr/bin/env bash
+# Unit lifecycle checks run in disposable trees. --live adds a unique transient user-manager fixture.
+set -euo pipefail
+umask 077
+
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+if [[ $# -lt 1 || $# -gt 2 || ( $# = 2 && $2 != --live ) ]]; then
+    printf 'Usage: %s GATEWAY_BINARY [--live]\n' "$0" >&2
+    exit 2
+fi
+candidate=$(realpath -- "$1")
+[[ -x $candidate ]]
+work=$(mktemp -d)
+live_name=""
+live_state=""
+cleanup() {
+    if [[ -n $live_name ]]; then
+        systemctl --user stop "$live_name" 2>/dev/null || true
+        systemctl --user disable --runtime "$live_name" 2>/dev/null || true
+        systemctl --user daemon-reload
+    fi
+    if [[ -n $live_state && -d $live_state ]]; then
+        find "$live_state" -depth -delete
+    fi
+    find "$work" -depth -delete
+}
+trap cleanup EXIT
+# shellcheck source=scripts/install-service.sh
+source "$script_dir/install-service.sh"
+
+# Capture the actual scope templates before replacing the path and manager hooks.
+scope=--user
+# shellcheck disable=SC2218 # Use the installer implementation before replacing it with the fixture.
+configure_scope
+[[ $admin_port = 8081 && $agent_port = 8080 && $unit_binary = %E/* ]]
+scope=--system
+unit_binary=/usr/local/libexec/$service/$service
+admin_port=9081
+agent_port=9080
+render_unit >"$work/system-template"
+grep -Fxq 'DynamicUser=yes' "$work/system-template"
+grep -Fxq 'Environment=GATEWAY_AGENT_BIND=127.0.0.1:9080' "$work/system-template"
+
+configure_scope() {
+    config_dir="$work/$scope/config"
+    unit_dir="$work/$scope/units"
+    bin_dir="$work/$scope/bin"
+    unit_binary="$bin_dir/$service"
+    admin_port=8081
+    agent_port=8080
+    if [[ $scope = --system ]]; then
+        admin_port=9081
+        agent_port=9080
+    fi
+    manager=(fixture_manager "$scope")
+}
+
+fixture_manager() {
+    local fixture=$1
+    shift
+    printf '%s %s\n' "$fixture" "$*" >>"$work/systemctl.log"
+    if [[ $1 = is-active ]]; then
+        [[ -f $work/$fixture/running ]]
+    elif [[ $1 = restart && -f $work/$fixture/fail-restart ]]; then
+        rm -- "$work/$fixture/fail-restart"
+        return 1
+    elif [[ $1 = enable || $1 = restart ]]; then
+        touch "$work/$fixture/running"
+    elif [[ $1 = disable ]]; then
+        rm -- "$work/$fixture/running"
+    fi
+}
+
+for fixture in --user --system; do
+    # manage uses the fixture functions for paths and manager only.
+    (manage "$fixture" install "$candidate" >"$work/onboarding")
+    config="$work/$fixture/config"
+    unit="$work/$fixture/units/$service.service"
+    binary="$work/$fixture/bin/$service"
+    [[ $(stat -c %a "$config") = 700 && $(stat -c %a "$config/bootstrap-key") = 600 ]]
+    grep -Eq '^[a-f0-9]{64}$' "$config/bootstrap-key"
+    if grep -Fq -f "$config/bootstrap-key" "$work/onboarding"; then
+        printf 'Installer printed the bootstrap credential.\n' >&2
+        exit 1
+    fi
+    grep -Fq '/console' "$work/onboarding"
+    grep -Fq 'demo-reader and rust-repo' "$work/onboarding"
+    grep -Fq 'GATEWAY_ADMIN_KEY_FILE=%d/bootstrap-key' "$unit"
+    grep -Fq 'RuntimeDirectoryMode=0700' "$unit"
+    cp -- "$config/bootstrap-key" "$work/key-before"
+    printf '\n' >>"$config/gateway.json"
+    cp -- "$config/gateway.json" "$work/policy-before"
+    touch "$config/state-sentinel"
+    (manage "$fixture" install "$candidate" >/dev/null)
+    cmp -- "$config/bootstrap-key" "$work/key-before"
+    cmp -- "$config/gateway.json" "$work/policy-before"
+    [[ -f $config/state-sentinel ]]
+    if grep -Fq -- "$fixture restart" "$work/systemctl.log"; then
+        printf 'An unchanged install restarted the service.\n' >&2
+        exit 1
+    fi
+
+    # A distinct executable is sufficient for the mock lifecycle. It is never run.
+    cp -- "$candidate" "$work/updated"
+    printf '\n' >>"$work/updated"
+    chmod 0755 "$work/updated"
+    (manage "$fixture" update "$work/updated" >/dev/null)
+    cmp -- "$binary" "$work/updated"
+    cmp -- "$config/bootstrap-key" "$work/key-before"
+    cmp -- "$config/gateway.json" "$work/policy-before"
+    grep -Fq -- "$fixture restart $service.service" "$work/systemctl.log"
+    touch "$work/$fixture/fail-restart"
+    if (manage "$fixture" update "$candidate" >/dev/null 2>&1); then
+        printf 'A failed restart was reported as a successful update.\n' >&2
+        exit 1
+    fi
+    cmp -- "$binary" "$work/updated"
+    cmp -- "$config/bootstrap-key" "$work/key-before"
+    cmp -- "$config/gateway.json" "$work/policy-before"
+    systemd-analyze verify --man=no --generators=no "$unit"
+
+    (manage "$fixture" uninstall >/dev/null)
+    [[ ! -e $unit && ! -e $binary && -f $config/state-sentinel ]]
+    cmp -- "$config/bootstrap-key" "$work/key-before"
+    cmp -- "$config/gateway.json" "$work/policy-before"
+    (manage "$fixture" install "$candidate" >/dev/null)
+    cmp -- "$config/bootstrap-key" "$work/key-before"
+    cmp -- "$config/gateway.json" "$work/policy-before"
+    printf 'Verified %s install, idempotence, update, uninstall, reinstall and unit syntax.\n' "$fixture"
+done
+if cmp -s "$work/--user/config/bootstrap-key" "$work/--system/config/bootstrap-key"; then
+    printf 'The scopes reused the same bootstrap credential.\n' >&2
+    exit 1
+fi
+
+if [[ ${2:-} = --live ]]; then
+    # Run an instance of the rendered user unit with unique state and runtime directories.
+    # A runtime link and isolated unit name avoid installed service changes.
+    fixture_service="soulsteads-service-test-${work##*.}"
+    live_name="$fixture_service.service"
+    unit="$work/$live_name"
+    live_state="${XDG_STATE_HOME:-$HOME/.local/state}/$fixture_service"
+    scope=--user
+    unit_binary=$candidate
+    admin_port=0
+    agent_port=0
+    auto_config="$work/--user/config"
+    render_unit |
+        sed -e "s|%E/$service/|$auto_config/|g" -e "s|%S/$service/|%S/$fixture_service/|g" -e "s|%t/$service/|%t/$fixture_service/|g" \
+            -e "s|Directory=$service\$|Directory=$fixture_service|" -e "s|WorkingDirectory=%S/$service\$|WorkingDirectory=%S/$fixture_service|" >"$unit"
+    systemctl --user link --runtime "$unit"
+    systemctl --user start "$live_name"
+    socket="$XDG_RUNTIME_DIR/$fixture_service/admin.sock"
+    ready=false
+    for ((remaining = 30; remaining > 0; remaining--)); do
+        if [[ -S $socket ]] && curl --silent --fail --max-time 1 --unix-socket "$socket" http://localhost/v1/auth/status |
+            jq -e '.mode == "setup"' >/dev/null; then
+            ready=true
+            break
+        fi
+        sleep .2
+    done
+    if [[ $ready = false ]]; then
+        journalctl --user -u "$live_name" --no-pager -n 20 >&2
+        exit 1
+    fi
+    password=$(openssl rand -hex 24)
+    credentials=$(jq -nc --arg password "$password" '{username:"service-fixture",password:$password}')
+    owner=$(
+        printf 'Authorization: Bearer %s\n' "$(cat -- "$auto_config/bootstrap-key")" |
+            curl --silent --fail --max-time 5 --unix-socket "$socket" -H @- --json "$credentials"                 http://localhost/v1/auth/setup | jq -er .token
+    )
+    printf 'Authorization: Bearer %s\n' "$owner" |
+        curl --silent --fail --max-time 5 --unix-socket "$socket" -H @- http://localhost/v1/console/inventory |
+        jq -e 'any(.routes[]; .name == "rust-repo")' >/dev/null
+    api_address=$(journalctl --user -u "$live_name" --no-pager -o cat |
+        sed -n 's/.*agent=\(127\.0\.0\.1:[0-9][0-9]*\).*/\1/p' | tail -n 1)
+    [[ -n $api_address ]]
+    demo_key=$(
+        printf 'Authorization: Bearer %s\n' "$owner" |
+            curl --silent --fail --max-time 5 --unix-socket "$socket" -H @- \
+                --json '{"agent":"demo-reader","routes":["rust-repo"],"ttl_seconds":120}' \
+                http://localhost/v1/keys | jq -er .key
+    )
+    printf 'Authorization: Bearer %s\n' "$demo_key" |
+        curl --silent --fail --max-time 15 -H @- "http://$api_address/v1/proxy/rust-repo" |
+        jq -e '.full_name == "rust-lang/rust"' >/dev/null
+    printf 'Ran a disposable user-manager gateway through owner bootstrap, the private socket and an approved live GitHub demo read.\n'
+fi

@@ -1,0 +1,7 @@
+/target/
+/.env*
+/gateway.local.json
+
+__pycache__/
+*.pyc
+/.serena/

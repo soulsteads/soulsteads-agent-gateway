@@ -1,0 +1,31 @@
+services:
+  gateway:
+    build: .
+    image: ${GATEWAY_IMAGE:-soulsteads-agent-gateway:poc}
+    init: true
+    environment:
+      GATEWAY_ADMIN_KEY: ${GATEWAY_ADMIN_KEY:?generate a random admin key first}
+      GATEWAY_AGENT_BIND: 0.0.0.0:8080
+    networks:
+      - agents
+      - uplink
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+  agent:
+    image: ${GATEWAY_IMAGE:-soulsteads-agent-gateway:poc}
+    pull_policy: never
+    profiles: [smoke]
+    command: ["true"]
+    networks:
+      - agents
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+networks:
+  agents:
+    internal: true
+    enable_ipv6: false
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+  uplink: {}

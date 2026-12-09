@@ -1,0 +1,16 @@
+{
+  "routes": {
+    "rust-repo": {
+      "method": "GET",
+      "url": "https://api.github.com/repos/rust-lang/rust"
+    },
+    "tokio-repo": {
+      "method": "GET",
+      "url": "https://api.github.com/repos/tokio-rs/tokio"
+    }
+  },
+  "agents": {
+    "demo-reader": ["rust-repo"],
+    "demo-maintainer": ["rust-repo", "tokio-repo"]
+  }
+}

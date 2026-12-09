@@ -1,0 +1,1386 @@
+mod adapters;
+mod admin_socket;
+mod agent_client;
+mod agent_tls;
+mod approval;
+mod audit;
+mod autofill;
+#[cfg(test)]
+mod autofill_tests;
+mod connections;
+mod console;
+mod credentials;
+mod data_policy;
+mod decision;
+mod decision_settings;
+mod form_login;
+mod governance;
+mod limits;
+mod oauth;
+mod openbao;
+#[cfg(test)]
+mod operation_tests;
+mod operations;
+mod operators;
+mod plugins;
+mod policy;
+mod provider_http;
+#[cfg(test)]
+mod provider_tests;
+mod request_rules;
+#[cfg(test)]
+mod tests;
+mod web_broker;
+mod workload_enrollment;
+
+use axum::{
+    Json, Router,
+    body::{Body, to_bytes},
+    extract::{Path, State},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
+    response::{IntoResponse, Response},
+    routing::{any, delete, post},
+};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use decision::{MAX_REVIEW_BODY, Verdict};
+use policy::{Agents, Config, PublicDns, Routes, valid_name};
+#[cfg(test)]
+use policy::{public_ipv4, validate_target};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{HashMap, HashSet},
+    env,
+    error::Error,
+    net::SocketAddr,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+use subtle::ConstantTimeEq;
+use tokio::{net::TcpListener, sync::Semaphore, time::timeout};
+
+const MAX_REQUEST: usize = 256 * 1024;
+const MAX_RESPONSE: usize = 2 * 1024 * 1024;
+const MAX_KEYS: usize = 4096;
+const MAX_TTL: u32 = 3600;
+const INPUT_TIMEOUT: Duration = Duration::from_secs(5);
+const USER_AGENT: &str = concat!("soulsteads-agent-gateway/", env!("CARGO_PKG_VERSION"));
+
+type Fingerprint = [u8; 32];
+
+struct Grant {
+    id: String,
+    agent: String,
+    issuer: Option<String>,
+    workload_leaf: Option<Fingerprint>,
+    routes: HashSet<String>,
+    expires: Instant,
+}
+
+#[derive(Clone)]
+struct App {
+    openbao: Option<Arc<openbao::Client>>,
+    connections: Option<Arc<connections::Config>>,
+    connection_lock: Arc<tokio::sync::Mutex<()>>,
+    connection_selection: Arc<Mutex<connections::PendingSelection>>,
+    oauth: Arc<oauth::Providers>,
+    accounts: Option<Arc<operators::Store>>,
+    autofill_gate: Arc<tokio::sync::RwLock<()>>,
+    production: bool,
+    request_rules: Arc<std::sync::RwLock<request_rules::Active>>,
+    approvals: Arc<Mutex<approval::Approvals>>,
+    decision_settings: Arc<decision_settings::Settings>,
+    enrollments: Arc<workload_enrollment::Enrollments>,
+    workload_tls: Arc<std::sync::OnceLock<Arc<agent_tls::Tls>>>,
+    routes: Arc<Routes>,
+    agents: Arc<Agents>,
+    agent_modes: Arc<policy::AgentModes>,
+    keys: Arc<Mutex<HashMap<Fingerprint, Grant>>>,
+    admin: Fingerprint,
+    client: reqwest::Client,
+    slots: Arc<Semaphore>,
+    budgets: Arc<HashMap<String, limits::Budget>>,
+}
+
+impl App {
+    fn new(
+        config: Config,
+        admin: &[u8],
+        get_secret: impl Fn(&str) -> Option<String>,
+    ) -> Result<Self, &'static str> {
+        if admin.len() < 32 || !admin.iter().all(u8::is_ascii_graphic) {
+            return Err(
+                "GATEWAY_ADMIN_KEY must contain at least 32 non-space ASCII characters; generate it randomly",
+            );
+        }
+        let mut config = config;
+        let openbao = config
+            .openbao
+            .take()
+            .map(|cfg| openbao::Client::new(cfg, &get_secret))
+            .transpose()?
+            .map(Arc::new);
+        let connections = config
+            .connections
+            .take()
+            .map(|config| {
+                config.validate()?;
+                if openbao.is_none() {
+                    return Err("connections require an OpenBao client");
+                }
+                Ok(Arc::new(config))
+            })
+            .transpose()?;
+        let limit_config = std::mem::take(&mut config.agent_limits);
+        let oauth = config.take_oauth()?;
+        let agent_reviews = std::mem::take(&mut config.agent_reviews);
+        let router_credential = decision::RouterCredential::from_environment(&get_secret)?;
+        let (routes, agents, agent_modes, model_config) = config.compile(get_secret)?;
+        if routes.values().any(|route| {
+            route.connection_operation.is_some_and(|operation| {
+                !connections
+                    .as_ref()
+                    .is_some_and(|settings| settings.supports(operation))
+            })
+        }) {
+            return Err("connection operations require the matching provider configuration");
+        }
+        for route in routes.values() {
+            if let Some(alias) = &route.oauth_provider
+                && !oauth
+                    .get(alias)
+                    .is_some_and(|provider| provider.permits(&route.url))
+            {
+                return Err("unknown OAuth provider or OAuth audience does not match route origin");
+            }
+        }
+        if openbao.is_none()
+            && routes
+                .values()
+                .any(|route| route.openbao_credential.is_some())
+        {
+            return Err("OpenBao credential references require a configured OpenBao client");
+        }
+        if openbao.is_none()
+            && (!oauth.is_empty()
+                || routes.values().any(|route| {
+                    route
+                        .managed_credential
+                        .as_ref()
+                        .is_some_and(|c| c.needs_openbao())
+                        || route.web_broker.is_some()
+                }))
+        {
+            return Err("managed API, OAuth, and web custody require an OpenBao client");
+        }
+        let decision_settings = Arc::new(decision_settings::Settings::new(
+            decision_settings::Active::compile_initial(
+                model_config,
+                agent_reviews,
+                &routes,
+                &agents,
+                &agent_modes,
+                router_credential.as_ref(),
+            )?,
+            router_credential,
+        ));
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .dns_resolver(Arc::new(PublicDns))
+            .connect_timeout(Duration::from_secs(5))
+            .timeout(Duration::from_secs(15))
+            .user_agent(USER_AGENT)
+            .build()
+            .map_err(|_| "could not initialize upstream client")?;
+        let budgets = Arc::new(limits::compile(&agents, limit_config)?);
+        Ok(Self {
+            budgets,
+            decision_settings,
+            enrollments: Default::default(),
+            workload_tls: Default::default(),
+            accounts: None,
+            autofill_gate: Default::default(),
+            production: false,
+            connections,
+            connection_lock: Default::default(),
+            connection_selection: Default::default(),
+            request_rules: Default::default(),
+            routes: Arc::new(routes),
+            agents: Arc::new(agents),
+            openbao,
+            oauth: Arc::new(oauth),
+            agent_modes: Arc::new(agent_modes),
+            keys: Default::default(),
+            admin: fingerprint(admin),
+            client,
+            slots: Arc::new(Semaphore::new(32)),
+            approvals: Default::default(),
+        })
+    }
+
+    fn enable_accounts(mut self, path: &std::path::Path) -> Result<Self, &'static str> {
+        let store = operators::Store::open(path)?;
+        audit::initialize(&store)?;
+        self.enrollments.load(&store, &self.agents)?;
+        autofill::initialize(&store, &self.routes)?;
+        operations::initialize(&store)?;
+        connections::initialize(&store)?;
+        let rules = request_rules::Active::load(&store, &self.agents)?;
+        self.decision_settings
+            .load(&store, &self.routes, &self.agents, &self.agent_modes)?;
+        self.accounts = Some(Arc::new(store));
+        self.request_rules = Arc::new(std::sync::RwLock::new(rules));
+        Ok(self)
+    }
+
+    fn authorize_provider_owner(&self, headers: &HeaderMap) -> Result<(), StatusCode> {
+        self.accounts
+            .as_ref()
+            .ok_or(StatusCode::NOT_FOUND)?
+            .require(headers, operators::Role::Owner)
+    }
+
+    fn authorize_role(&self, headers: &HeaderMap, role: operators::Role) -> Result<(), StatusCode> {
+        if let Some(store) = &self.accounts {
+            return store.require(headers, role);
+        }
+        let Some(token) = bearer(headers) else {
+            return Err(StatusCode::UNAUTHORIZED);
+        };
+        if fingerprint(token.as_bytes()).ct_eq(&self.admin).into() {
+            Ok(())
+        } else {
+            Err(StatusCode::UNAUTHORIZED)
+        }
+    }
+
+    fn authorize_admin(&self, headers: &HeaderMap) -> Result<(), StatusCode> {
+        self.authorize_role(headers, operators::Role::Operator)
+    }
+
+    fn authorize_view(&self, headers: &HeaderMap) -> Result<(), StatusCode> {
+        self.authorize_role(headers, operators::Role::Viewer)
+    }
+
+    fn require_workload_active(&self, agent: &str) -> Result<(), StatusCode> {
+        if let Some(store) = &self.accounts {
+            let db = store.connection()?;
+            if governance::suspended(&db, "workload", agent)? {
+                return Err(StatusCode::FORBIDDEN);
+            }
+        }
+        Ok(())
+    }
+
+    fn authorize_route(&self, fingerprint: Fingerprint, route: &str) -> Result<String, StatusCode> {
+        let keys = self
+            .keys
+            .lock()
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        let grant = keys
+            .get(&fingerprint)
+            .filter(|g| g.expires > Instant::now())
+            .ok_or(StatusCode::UNAUTHORIZED)?;
+        if !grant.routes.contains(route) || self.mode(&grant.agent, route) == policy::Mode::Deny {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        if let Some(store) = &self.accounts {
+            let db = store.connection()?;
+            if governance::grant_suspended(&db, grant)? {
+                return Err(StatusCode::FORBIDDEN);
+            }
+        }
+        Ok(grant.agent.clone())
+    }
+}
+
+fn fingerprint(token: &[u8]) -> Fingerprint {
+    Sha256::digest(token).into()
+}
+
+impl App {
+    fn mode(&self, agent: &str, route: &str) -> policy::Mode {
+        let Ok(rules) = self.request_rules.read() else {
+            return policy::Mode::Deny;
+        };
+        self.mode_with_rules(agent, route, &rules)
+    }
+
+    fn review_policies<'a>(
+        &'a self,
+        decision: &'a decision_settings::Active,
+        agent: &str,
+        route: &str,
+        mode: policy::Mode,
+    ) -> [Option<&'a decision::ReviewPolicy>; 2] {
+        let route_review = self
+            .routes
+            .get(route)
+            .and_then(|config| config.review.as_ref());
+        let agent_review = (mode == policy::Mode::Auto)
+            .then(|| decision.review(agent, route))
+            .flatten();
+        [route_review, agent_review]
+    }
+
+    fn mode_with_rules(
+        &self,
+        agent: &str,
+        route: &str,
+        rules: &request_rules::Active,
+    ) -> policy::Mode {
+        let Ok(decision) = self.decision_settings.snapshot() else {
+            return policy::Mode::Deny;
+        };
+        self.mode_with_settings(agent, route, rules, &decision)
+    }
+
+    fn mode_with_settings(
+        &self,
+        agent: &str,
+        route: &str,
+        rules: &request_rules::Active,
+        decision: &decision_settings::Active,
+    ) -> policy::Mode {
+        let Some(config) = self.routes.get(route) else {
+            return policy::Mode::Deny;
+        };
+        if !rules.permits(agent, config) {
+            return policy::Mode::Deny;
+        }
+        if decision.automatic(agent, route) {
+            return policy::Mode::Auto;
+        }
+        self.agent_modes
+            .get(agent)
+            .and_then(|rules| rules.get(route))
+            .copied()
+            .unwrap_or_else(|| config.default_mode())
+    }
+}
+
+fn workload_fingerprint(headers: &HeaderMap) -> Result<Fingerprint, StatusCode> {
+    bearer(headers)
+        .filter(|key| key.starts_with("agk_") && key.len() == 47)
+        .map(|key| fingerprint(key.as_bytes()))
+        .ok_or(StatusCode::UNAUTHORIZED)
+}
+
+fn bearer(headers: &HeaderMap) -> Option<&str> {
+    let mut all = headers.get_all(header::AUTHORIZATION).iter();
+    let (scheme, token) = all.next()?.to_str().ok()?.split_once(' ')?;
+    if all.next().is_some()
+        || !scheme.eq_ignore_ascii_case("Bearer")
+        || token.is_empty()
+        || !token.bytes().all(|b| b.is_ascii_graphic())
+    {
+        return None;
+    }
+    Some(token)
+}
+
+fn no_store(mut res: Response) -> Response {
+    res.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    res.headers_mut().insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    res
+}
+
+fn error_response(status: StatusCode) -> Response {
+    let mut res = no_store(status.into_response());
+    if status == StatusCode::UNAUTHORIZED {
+        res.headers_mut()
+            .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+    }
+    res
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Issue {
+    agent: String,
+    routes: HashSet<String>,
+    ttl_seconds: u32,
+}
+
+#[derive(Serialize)]
+struct Issued {
+    id: String,
+    key: String,
+    expires_in_seconds: u32,
+}
+
+fn random<const N: usize>() -> Result<String, StatusCode> {
+    let mut data = [0; N];
+    getrandom::fill(&mut data).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(URL_SAFE_NO_PAD.encode(data))
+}
+
+async fn read_body(body: Body, max: usize) -> Result<axum::body::Bytes, StatusCode> {
+    let result = timeout(INPUT_TIMEOUT, to_bytes(body, max))
+        .await
+        .map_err(|_| StatusCode::REQUEST_TIMEOUT)?;
+    result.map_err(|err| {
+        if err
+            .source()
+            .is_some_and(|e| e.is::<http_body_util::LengthLimitError>())
+        {
+            StatusCode::PAYLOAD_TOO_LARGE
+        } else {
+            StatusCode::BAD_REQUEST
+        }
+    })
+}
+
+fn is_json(headers: &HeaderMap) -> bool {
+    let mut values = headers.get_all(header::CONTENT_TYPE).iter();
+    let first = values
+        .next()
+        .and_then(|h| h.to_str().ok())
+        .and_then(|s| s.split(';').next());
+    values.next().is_none()
+        && first.is_some_and(|s| s.trim().eq_ignore_ascii_case("application/json"))
+}
+
+async fn issue(State(app): State<App>, req: axum::extract::Request) -> Response {
+    no_store(match create_grant(&app, req).await {
+        Ok(data) => {
+            let resource = audit::Resource(data.id.clone());
+            let mut res = (StatusCode::CREATED, Json(data)).into_response();
+            res.extensions_mut().insert(resource);
+            res
+        }
+        Err(status) => error_response(status),
+    })
+}
+
+async fn create_grant(app: &App, req: axum::extract::Request) -> Result<Issued, StatusCode> {
+    let headers = req.headers().clone();
+    app.authorize_admin(&headers)?;
+    if !is_json(&headers) {
+        return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    }
+    let payload = read_body(req.into_body(), 16 * 1024).await?;
+    let issue: Issue = serde_json::from_slice(&payload).map_err(|_| StatusCode::BAD_REQUEST)?;
+    app.authorize_admin(&headers)?;
+    let issuer = app
+        .accounts
+        .as_ref()
+        .map(|store| store.operator_identity(&headers))
+        .transpose()?;
+    mint_grant(app, issue, issuer, None)
+}
+
+fn mint_grant(
+    app: &App,
+    issue: Issue,
+    issuer: Option<(String, Option<Fingerprint>)>,
+    identity: Option<&agent_tls::Identity>,
+) -> Result<Issued, StatusCode> {
+    if !valid_name(&issue.agent)
+        || !(1..=MAX_TTL).contains(&issue.ttl_seconds)
+        || issue.routes.is_empty()
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let allowed = app.agents.get(&issue.agent).ok_or(StatusCode::FORBIDDEN)?;
+    if !issue.routes.is_subset(allowed)
+        || issue
+            .routes
+            .iter()
+            .any(|route| app.mode(&issue.agent, route) == policy::Mode::Deny)
+    {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let key = format!("agk_{}", random::<32>()?);
+    let id = random::<16>()?;
+    let fingerprint = fingerprint(key.as_bytes());
+    let mut keys = app
+        .keys
+        .lock()
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let _identity = identity.map(|proof| proof.hold(&issue.agent)).transpose()?;
+    let db = app
+        .accounts
+        .as_ref()
+        .map(|store| store.connection())
+        .transpose()?;
+    if let Some(db) = &db
+        && (governance::suspended(db, "workload", &issue.agent)?
+            || match (&app.accounts, &issuer) {
+                (Some(store), Some((actor, revision))) => {
+                    !store.active_operator(db, actor, *revision)?
+                }
+                _ => false,
+            })
+    {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let now = Instant::now();
+    keys.retain(|_, grant| grant.expires > now);
+    if keys
+        .values()
+        .filter(|grant| grant.agent == issue.agent)
+        .count()
+        >= app.budgets[&issue.agent].max_keys()
+    {
+        return Err(StatusCode::TOO_MANY_REQUESTS);
+    }
+    if keys.len() >= MAX_KEYS {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    if keys.contains_key(&fingerprint) || keys.values().any(|g| g.id == id) {
+        return Err(StatusCode::INTERNAL_SERVER_ERROR);
+    }
+    tracing::info!(agent = %issue.agent, key_id = %id, ttl_seconds = issue.ttl_seconds, "key issued");
+    keys.insert(
+        fingerprint,
+        Grant {
+            id: id.clone(),
+            agent: issue.agent,
+            issuer: issuer.map(|(actor, _)| actor),
+            workload_leaf: identity.and_then(agent_tls::Identity::enrolled_leaf),
+            routes: issue.routes,
+            expires: now + Duration::from_secs(issue.ttl_seconds.into()),
+        },
+    );
+    Ok(Issued {
+        id,
+        key,
+        expires_in_seconds: issue.ttl_seconds,
+    })
+}
+
+async fn revoke(State(app): State<App>, Path(id): Path<String>, headers: HeaderMap) -> Response {
+    let result = (|| {
+        app.authorize_admin(&headers)?;
+        let mut keys = app
+            .keys
+            .lock()
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        let key = keys
+            .iter()
+            .find_map(|(fp, grant)| (grant.id == id).then_some(*fp))
+            .ok_or(StatusCode::NOT_FOUND)?;
+        let grant = keys.remove(&key).ok_or(StatusCode::NOT_FOUND)?;
+        app.approvals
+            .lock()
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+            .revoke(key);
+        tracing::info!(agent = %grant.agent, key_id = %grant.id, "key revoked");
+        Ok(StatusCode::NO_CONTENT)
+    })();
+    match result {
+        Ok(status) => {
+            let mut res = no_store(status.into_response());
+            res.extensions_mut().insert(audit::Resource(id));
+            res
+        }
+        Err(status) => error_response(status),
+    }
+}
+
+async fn proxy(
+    State(app): State<App>,
+    Path(route): Path<String>,
+    req: axum::extract::Request,
+) -> Response {
+    match forward(&app, &route, req).await {
+        Ok(response) => no_store(response),
+        Err(status) => error_response(status),
+    }
+}
+
+async fn forward(
+    app: &App,
+    route_name: &str,
+    req: axum::extract::Request,
+) -> Result<Response, StatusCode> {
+    let fp = workload_fingerprint(req.headers())?;
+    let journal = req.extensions().get::<audit::Journal>().cloned();
+    let identity = req.extensions().get::<agent_tls::Identity>().cloned();
+    let caller = app.authorize_route(fp, route_name)?;
+    if let Some(store) = &app.accounts
+        && operations::held(store)?
+    {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    let _agent_slot = app.budgets[&caller].admit()?;
+    let decision = app.decision_settings.snapshot()?;
+    let mode = {
+        let rules = app
+            .request_rules
+            .read()
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        app.mode_with_settings(&caller, route_name, &rules, &decision)
+    };
+    if mode == policy::Mode::Deny {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let approval_required = mode == policy::Mode::Approval;
+    let review_policies = app.review_policies(&decision, &caller, route_name, mode);
+    let review_required = review_policies.iter().any(Option::is_some);
+    if req.uri().query().is_some()
+        || req.uri().scheme().is_some()
+        || req.uri().authority().is_some()
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let route = app.routes.get(route_name).ok_or(StatusCode::FORBIDDEN)?;
+    let revision = if route.consequential.is_some() {
+        if app.accounts.is_none() {
+            return Err(StatusCode::SERVICE_UNAVAILABLE);
+        }
+        Some((
+            app.request_rules
+                .read()
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+                .revision(),
+            decision.revision(),
+        ))
+    } else {
+        None
+    };
+    if !route.domain_allowed {
+        tracing::info!(route = route_name, "upstream domain denied");
+        return Err(StatusCode::FORBIDDEN);
+    }
+    if req.method() != route.method {
+        return Err(StatusCode::METHOD_NOT_ALLOWED);
+    }
+    let _slot = app
+        .slots
+        .try_acquire()
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let json_type = is_json(req.headers());
+    let operation_id = operations::id(req.headers())?;
+    let approval_id = approval::header(req.headers())?;
+    if !approval_required && approval_id.is_some() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let limit = if approval_required {
+        approval::MAX_APPROVAL_BODY
+    } else if review_required {
+        MAX_REVIEW_BODY
+    } else {
+        MAX_REQUEST
+    };
+    let limit = if route.data_policy.request.is_some() {
+        limit.min(data_policy::MAX_BODY)
+    } else {
+        limit
+    };
+    let payload = read_body(req.into_body(), limit).await?;
+    if !payload.is_empty() {
+        if route.method == Method::GET || route.web_broker.is_some() {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        if !json_type {
+            return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        }
+        if serde_json::from_slice::<serde_json::Value>(&payload).is_err() {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+    }
+    let input_hash = fingerprint(&payload);
+    let payload = if let Some(contract) = &route.data_policy.request {
+        if !json_type {
+            return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        }
+        contract
+            .normalize(&payload)
+            .ok_or_else(|| {
+                tracing::info!(route = route_name, "request data policy denied");
+                StatusCode::UNPROCESSABLE_ENTITY
+            })?
+            .into()
+    } else {
+        payload
+    };
+    if route
+        .adapter
+        .is_some_and(|adapter| !adapter.permits_input(&payload))
+    {
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let connected = if let Some(operation) = route.connection_operation {
+        let input = connections::Request::parse(operation, &payload)?;
+        input.authorize(app, &caller)?;
+        Some(input)
+    } else {
+        None
+    };
+    let mutation = if route.method == Method::GET || connected.is_some() {
+        if operation_id.is_some() {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        None
+    } else if let Some(store) = &app.accounts {
+        let id = operation_id.or_else(|| approval_id.clone());
+        if id.is_none() && app.production && !approval_required {
+            return Err(StatusCode::PRECONDITION_REQUIRED);
+        }
+        let mutation = operations::Mutation::new(
+            match id {
+                Some(id) => id,
+                None => random::<16>()?,
+            },
+            route_name,
+            route.method.as_str(),
+            route.url.as_str(),
+            &input_hash,
+        );
+        if let Some(response) = mutation.existing(store, &caller)? {
+            return Ok(response);
+        }
+        Some(mutation)
+    } else if operation_id.is_some() {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    } else {
+        None
+    };
+    let action = approval::Action {
+        route: route_name,
+        method: route.method.as_str(),
+        destination: route.url.as_str(),
+        body: &payload,
+        input_hash,
+        revision,
+    };
+    if approval_required {
+        let keys = app
+            .keys
+            .lock()
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        let grant = keys
+            .get(&fp)
+            .filter(|g| g.expires > Instant::now())
+            .ok_or(StatusCode::UNAUTHORIZED)?;
+        let mut approvals = app
+            .approvals
+            .lock()
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        if let Some(identity) = &identity {
+            identity.require(&grant.agent)?;
+        }
+        if let Some(store) = &app.accounts {
+            let db = store.connection()?;
+            if governance::grant_suspended(&db, grant)? {
+                return Err(StatusCode::FORBIDDEN);
+            }
+            if let Some(id) = &approval_id
+                && action.revision.is_some()
+            {
+                approvals.check(id, fp, &action)?;
+                approvals.check_approvers(id, store, &db)?;
+            }
+        }
+        if let Some(id) = &approval_id {
+            approvals.check(id, fp, &action)?;
+        } else {
+            return approvals.request(fp, &grant.agent, grant.expires, action);
+        }
+    }
+    if review_required {
+        // A revoked or expired grant cannot send a just-buffered request to the classifier.
+        if let Some(identity) = &identity {
+            identity.require(&caller)?;
+        }
+        app.authorize_route(fp, route_name)?;
+        if app.decision_settings.snapshot()?.revision() != decision.revision() {
+            return Err(StatusCode::CONFLICT);
+        }
+        let model = decision
+            .model
+            .as_ref()
+            .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+        let body = if payload.is_empty() {
+            None
+        } else {
+            Some(std::str::from_utf8(&payload).map_err(|_| StatusCode::BAD_REQUEST)?)
+        };
+        let verdict = model
+            .review(
+                review_policies,
+                route_name,
+                route.method.as_str(),
+                &route.url,
+                body,
+            )
+            .await;
+        tracing::info!(
+            route = route_name,
+            verdict = verdict.label(),
+            "request review"
+        );
+        let status = match verdict {
+            Verdict::Clear => StatusCode::OK,
+            Verdict::Flagged | Verdict::Uncertain => StatusCode::FORBIDDEN,
+            Verdict::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+        };
+        if let Some(journal) = &journal {
+            journal
+                .review_versioned(
+                    format!("model.{}", verdict.label()),
+                    status,
+                    &format!("revision={} {}", decision.revision(), model.audit_label()),
+                )
+                .await?;
+        }
+        if !status.is_success() {
+            return Err(status);
+        }
+    }
+    if !route.plugins.request.is_empty() {
+        if let Some(identity) = &identity {
+            identity.require(&caller)?;
+        }
+        app.authorize_route(fp, route_name)?;
+        plugins::evaluate(
+            &route.plugins.request,
+            plugins::Stage::Request,
+            &caller,
+            route_name,
+            route.method.as_str(),
+            &payload,
+            journal.as_ref(),
+        )
+        .await?;
+    }
+    let admission = app.decision_settings.admission.clone().read_owned().await;
+    if app.decision_settings.snapshot()?.revision() != decision.revision() {
+        return Err(StatusCode::CONFLICT);
+    }
+    let mut outbound = app
+        .client
+        .request(route.method.clone(), route.url.clone())
+        .header(header::ACCEPT, "application/json");
+    if !payload.is_empty() {
+        outbound = outbound
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(payload.clone());
+    }
+    if let Some(authorization) = &route.authorization {
+        outbound = outbound.header(header::AUTHORIZATION, authorization.clone());
+    }
+    if let Some(credential) = &route.credential {
+        outbound = outbound.header(credential.header.clone(), credential.value.clone());
+    }
+    if let Some(reference) = &route.openbao_credential {
+        if let Some(identity) = &identity {
+            identity.require(&caller)?;
+        }
+        app.authorize_route(fp, route_name)?;
+        let client = app
+            .openbao
+            .as_ref()
+            .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+        let credential = reference.resolve(client).await.inspect_err(|_| {
+            tracing::warn!(route = route_name, "OpenBao credential unavailable");
+        })?;
+        outbound = outbound.header(credential.header, credential.value);
+    }
+    let _autofill_lease = if let Some(binding) = route
+        .managed_credential
+        .as_ref()
+        .and_then(|c| c.binding.as_ref())
+    {
+        let lease = app.autofill_gate.read().await;
+        autofill::require(app, route_name, binding)?;
+        Some(lease)
+    } else {
+        None
+    };
+    if let Some(managed) = &route.managed_credential {
+        let check = || {
+            if let Some(id) = &identity {
+                id.require(&caller)?;
+            }
+            app.authorize_route(fp, route_name)?;
+            if app.mode(&caller, route_name) != mode {
+                return Err(StatusCode::CONFLICT);
+            }
+            if let Some(id) = &approval_id {
+                app.approvals
+                    .lock()
+                    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+                    .check(id, fp, &action)?;
+            }
+            Ok(())
+        };
+        check()?;
+        let credential = managed
+            .resolve(
+                app.openbao.as_deref(),
+                route_name,
+                &route.url,
+                &app.client,
+                check,
+            )
+            .await?;
+        if let Some(identity) = &identity {
+            identity.require(&caller)?;
+        }
+        app.authorize_route(fp, route_name)?;
+        outbound = outbound.header(credential.header, credential.value);
+    }
+    let oauth = if let Some(alias) = &route.oauth_provider {
+        let bao = app
+            .openbao
+            .as_deref()
+            .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+        let provider = app
+            .oauth
+            .get(alias)
+            .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+        Some(provider.credential(&app.client, bao, &route.url).await?)
+    } else {
+        None
+    };
+    if let Some(lease) = &oauth {
+        if let Some(identity) = &identity {
+            identity.require(&caller)?;
+        }
+        app.authorize_route(fp, route_name)?;
+        outbound = outbound.header(
+            lease.credential.header.clone(),
+            lease.credential.value.clone(),
+        );
+    }
+    let web;
+    if let Some(broker) = &route.web_broker {
+        let bao = app
+            .openbao
+            .as_deref()
+            .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+        web = broker.prepare(&app.client, bao, &route.url).await?;
+        if let Some(identity) = &identity {
+            identity.require(&caller)?;
+        }
+        app.authorize_route(fp, route_name)?;
+        outbound = web.request;
+    }
+    let receipt = mutation
+        .as_ref()
+        .map(|op| (op, journal.as_ref().map(audit::Journal::id)));
+    let agent = admit_dispatch(
+        app,
+        fp,
+        &action,
+        approval_id.as_deref(),
+        identity.as_ref(),
+        receipt,
+        journal.as_ref(),
+    )?;
+    if let Some(connected) = connected {
+        let body = connected
+            .execute(app, fp, route_name, &agent, identity.as_ref())
+            .await?;
+        drop(admission);
+        return project_response(
+            StatusCode::OK,
+            "application/json",
+            body,
+            route,
+            &agent,
+            route_name,
+            journal.as_ref(),
+        )
+        .await;
+    }
+    let operation = mutation.as_ref().zip(app.accounts.as_deref());
+    let _dispatch = operation.map(|(mutation, store)| operations::Dispatch {
+        mutation,
+        store,
+        agent: &agent,
+    });
+    if let Some((op, _)) = operation
+        && route.provider_idempotency_key
+    {
+        outbound = outbound.header("Idempotency-Key", op.upstream_key(&agent));
+    }
+    let response = outbound.send().await.map_err(upstream_error);
+    drop(admission);
+    let mut result = match response {
+        Ok(response) => read_upstream(response, route, &agent, route_name, journal.as_ref()).await,
+        Err(code) => Err(code),
+    };
+    if let Some((op, store)) = operation {
+        let status = result
+            .as_ref()
+            .map_or_else(|status| *status, |r| r.status());
+        op.finish(store, &agent, status)?;
+        let mut response = result.unwrap_or_else(error_response);
+        response.headers_mut().insert(
+            operations::HEADER,
+            HeaderValue::from_str(&op.id).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+        );
+        result = Ok(response);
+    }
+    let status = match &result {
+        Ok(response) => response.status(),
+        Err(status) => *status,
+    };
+    tracing::info!(%agent, route = %route_name, status = status.as_u16(), "proxy request");
+    result
+}
+
+fn admit_dispatch(
+    app: &App,
+    fp: Fingerprint,
+    action: &approval::Action<'_>,
+    approval_id: Option<&str>,
+    identity: Option<&agent_tls::Identity>,
+    operation: Option<(&operations::Mutation, Option<&str>)>,
+    journal: Option<&audit::Journal>,
+) -> Result<String, StatusCode> {
+    let keys = app
+        .keys
+        .lock()
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let grant = keys
+        .get(&fp)
+        .filter(|g| g.expires > Instant::now())
+        .ok_or(StatusCode::UNAUTHORIZED)?;
+    if grant.workload_leaf.is_some()
+        && grant.workload_leaf != identity.and_then(agent_tls::Identity::enrolled_leaf)
+    {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    let mut approvals = app
+        .approvals
+        .lock()
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let rules = app
+        .request_rules
+        .read()
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let mode = app.mode_with_rules(&grant.agent, action.route, &rules);
+    if !grant.routes.contains(action.route)
+        || mode == policy::Mode::Deny
+        || (mode == policy::Mode::Approval && approval_id.is_none())
+    {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let _identity = identity.map(|proof| proof.hold(&grant.agent)).transpose()?;
+    if let Some(id) = approval_id {
+        approvals.check(id, fp, action)?;
+    }
+    if let Some(store) = &app.accounts {
+        let mut db = store.connection()?;
+        let tx = db
+            .transaction()
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        if governance::grant_suspended(&tx, grant)? {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        if operations::held_db(&tx)? {
+            return Err(StatusCode::SERVICE_UNAVAILABLE);
+        }
+        if let Some(controls) = &app.routes[action.route].consequential {
+            if action.revision.map(|(revision, _)| revision) != Some(rules.revision()) {
+                return Err(StatusCode::FORBIDDEN);
+            }
+            let id = approval_id.ok_or(StatusCode::FORBIDDEN)?;
+            approvals.check_approvers(id, store, &tx)?;
+            controls.charge(&tx, action.route)?;
+        }
+        if let Some((mutation, request_id)) = operation {
+            mutation.reserve_db(&tx, &grant.agent, action.route, request_id)?;
+        }
+        if let Some(journal) = journal {
+            journal.admit(&tx, rules.revision())?;
+        }
+        tx.commit().map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    }
+    if let Some(id) = approval_id {
+        approvals.consume_checked(id, action.route);
+    }
+    Ok(grant.agent.clone())
+}
+
+async fn read_upstream(
+    mut response: reqwest::Response,
+    route: &policy::Route,
+    agent: &str,
+    route_name: &str,
+    journal: Option<&audit::Journal>,
+) -> Result<Response, StatusCode> {
+    let contract = route.data_policy.response.as_ref();
+    let status = response.status();
+    let limit = if contract.is_some() {
+        data_policy::MAX_BODY
+    } else {
+        MAX_RESPONSE
+    };
+    if status.is_redirection()
+        || (contract.is_some() && (!status.is_success() || !is_json(response.headers())))
+        || response
+            .content_length()
+            .is_some_and(|size| size > limit as u64)
+    {
+        return Err(StatusCode::BAD_GATEWAY);
+    }
+    let content_type = if is_json(response.headers()) {
+        "application/json"
+    } else {
+        "application/octet-stream"
+    };
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(upstream_error)? {
+        if chunk.len() > limit - body.len() {
+            return Err(StatusCode::BAD_GATEWAY);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    project_response(
+        status,
+        content_type,
+        body,
+        route,
+        agent,
+        route_name,
+        journal,
+    )
+    .await
+}
+
+async fn project_response(
+    status: StatusCode,
+    content_type: &'static str,
+    body: Vec<u8>,
+    route: &policy::Route,
+    agent: &str,
+    route_name: &str,
+    journal: Option<&audit::Journal>,
+) -> Result<Response, StatusCode> {
+    if route.data_policy.response.is_some() && body.len() > data_policy::MAX_BODY {
+        return Err(StatusCode::BAD_GATEWAY);
+    }
+    let contract = route.data_policy.response.as_ref();
+    let body = match route.adapter {
+        Some(adapter) => adapter
+            .project(&route.url, &body)
+            .ok_or(StatusCode::BAD_GATEWAY)?,
+        None => body,
+    };
+    let body = match contract {
+        Some(contract) => contract.normalize(&body).ok_or(StatusCode::BAD_GATEWAY)?,
+        None => body,
+    };
+    plugins::evaluate(
+        &route.plugins.response,
+        plugins::Stage::Response,
+        agent,
+        route_name,
+        route.method.as_str(),
+        &body,
+        journal,
+    )
+    .await?;
+    Ok((status, [(header::CONTENT_TYPE, content_type)], body).into_response())
+}
+
+fn upstream_error(error: reqwest::Error) -> StatusCode {
+    if error.is_timeout() {
+        StatusCode::GATEWAY_TIMEOUT
+    } else {
+        StatusCode::BAD_GATEWAY
+    }
+}
+
+fn routers(app: App) -> (Router, Router) {
+    (
+        Router::new()
+            .route("/v1/keys", post(issue))
+            .route("/v1/keys/{id}", delete(revoke))
+            .merge(approval::routes())
+            .merge(governance::routes())
+            .merge(workload_enrollment::owner_routes())
+            .merge(console::routes())
+            .merge(connections::routes())
+            .merge(operators::routes())
+            .merge(request_rules::routes())
+            .merge(decision_settings::routes())
+            .merge(oauth::routes())
+            .merge(web_broker::routes())
+            .merge(autofill::routes())
+            .merge(operations::routes())
+            .merge(audit::routes())
+            .route_layer(axum::middleware::from_fn_with_state(
+                app.clone(),
+                audit::observe,
+            ))
+            .with_state(app.clone()),
+        Router::new()
+            .route("/v1/proxy/{route}", any(proxy))
+            .merge(agent_client::routes())
+            .route_layer(axum::middleware::from_fn_with_state(
+                app.clone(),
+                audit::observe,
+            ))
+            .with_state(app),
+    )
+}
+
+fn bootstrap_key(
+    environment: Option<std::ffi::OsString>,
+    file: Option<std::ffi::OsString>,
+) -> Result<String, Box<dyn Error>> {
+    use std::io::Read;
+
+    match (environment, file) {
+        (Some(key), None) => key
+            .into_string()
+            .map_err(|_| "invalid GATEWAY_ADMIN_KEY".into()),
+        (None, Some(path)) => {
+            if !std::fs::metadata(&path)?.is_file() {
+                return Err("bootstrap credential must be a regular file".into());
+            }
+            let mut value = String::new();
+            std::fs::File::open(path)?
+                .take(515)
+                .read_to_string(&mut value)?;
+            if value.len() > 514 {
+                return Err("bootstrap credential file exceeds the size limit".into());
+            }
+            value.truncate(value.trim_end_matches(['\r', '\n']).len());
+            Ok(value)
+        }
+        (Some(_), Some(_)) => Err("configure only one bootstrap credential source".into()),
+        (None, None) => Err("missing GATEWAY_ADMIN_KEY or GATEWAY_ADMIN_KEY_FILE".into()),
+    }
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn Error>> {
+    tracing_subscriber::fmt().with_target(false).init();
+    let config_path = env::args_os()
+        .nth(1)
+        .ok_or("usage: soulsteads-agent-gateway <config.json>")?;
+    let config: Config = serde_json::from_reader(std::fs::File::open(config_path)?)?;
+    let admin = bootstrap_key(
+        env::var_os("GATEWAY_ADMIN_KEY"),
+        env::var_os("GATEWAY_ADMIN_KEY_FILE"),
+    )?;
+    let app = App::new(config, admin.as_bytes(), |name| env::var(name).ok())?;
+    let managed_db = env::var_os("GATEWAY_OPERATOR_DB");
+    let production = match env::var("GATEWAY_PRODUCTION").as_deref() {
+        Ok("1") => true,
+        Err(env::VarError::NotPresent) | Ok("0") => false,
+        _ => return Err("GATEWAY_PRODUCTION must be 0 or 1".into()),
+    };
+    if app.connections.is_some() && managed_db.is_none() {
+        return Err("connections require GATEWAY_OPERATOR_DB".into());
+    }
+    if managed_db.is_none()
+        && app
+            .routes
+            .values()
+            .any(|route| route.consequential.is_some())
+    {
+        return Err("consequential routes require GATEWAY_OPERATOR_DB".into());
+    }
+    if production && (managed_db.is_none() || env::var_os("GATEWAY_TLS_CONFIG").is_none()) {
+        return Err(
+            "production requires a managed operator database and workload TLS configuration".into(),
+        );
+    }
+    if production
+        && app.routes.values().any(|r| {
+            r.authorization.is_some() || r.credential.is_some() || r.openbao_credential.is_some()
+        })
+    {
+        return Err("production credentials must use scoped managed custody".into());
+    }
+    let socket_path = env::var_os("GATEWAY_ADMIN_SOCKET").map(std::path::PathBuf::from);
+    if managed_db.is_none()
+        && (socket_path.is_some()
+            || env::var_os("GATEWAY_OPERATOR_SSO_CONFIG").is_some()
+            || env::var_os("GATEWAY_OPERATOR_SSO_KEY").is_some()
+            || env::var_os("GATEWAY_OPERATOR_SSO_KEY_FILE").is_some())
+    {
+        return Err("operator SSO and socket ingress require GATEWAY_OPERATOR_DB".into());
+    }
+    let mut app = app;
+    app.production = production;
+    let app = match managed_db {
+        Some(path) => app.enable_accounts(std::path::Path::new(&path))?,
+        None => app,
+    };
+    if let Some(store) = &app.accounts {
+        store.configure_sso_from_env()?;
+    }
+    let approvals = app.approvals.clone();
+    let connection_selection = app.connection_selection.clone();
+    let tls = agent_tls::Tls::from_env(&app)?;
+    let workload = app.clone();
+    #[cfg(unix)]
+    let mut reload_signal = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())?;
+    #[cfg(unix)]
+    {
+        let app = app.clone();
+        let tls = tls.clone();
+        tokio::spawn(async move {
+            while reload_signal.recv().await.is_some() {
+                let app = app.clone();
+                let tls = tls.clone();
+                if let Err(error) = tokio::task::spawn_blocking(move || {
+                    if let Some(tls) = tls {
+                        match tls.reload(&app) {
+                            Ok(()) => tracing::info!("workload TLS configuration reloaded"),
+                            Err(_) => tracing::error!(
+                                "workload TLS reload rejected; previous configuration is active"
+                            ),
+                        }
+                    }
+                    if let Some(store) = &app.accounts {
+                        match store.configure_sso_from_env() {
+                            Ok(()) => tracing::info!("operator SSO configuration checked"),
+                            Err(_) => tracing::error!(
+                                "operator SSO reload rejected; previous configuration is active"
+                            ),
+                        }
+                    }
+                })
+                .await
+                {
+                    tracing::error!(%error, "identity reload task failed");
+                }
+            }
+        });
+    }
+    let (admin, agent) = routers(app);
+    let admin_addr: SocketAddr = env::var("GATEWAY_ADMIN_BIND")
+        .unwrap_or_else(|_| "127.0.0.1:8081".into())
+        .parse()?;
+    if !admin_addr.ip().is_loopback() {
+        return Err("admin listener must bind to loopback".into());
+    }
+    let agent_addr: SocketAddr = env::var("GATEWAY_AGENT_BIND")
+        .unwrap_or_else(|_| "127.0.0.1:8080".into())
+        .parse()?;
+    let admin_listener = TcpListener::bind(admin_addr).await?;
+    let agent_listener = TcpListener::bind(agent_addr).await?;
+    tracing::info!(admin = %admin_listener.local_addr()?, agent = %agent_listener.local_addr()?, "gateway listening");
+    tokio::select! {
+        result = axum::serve(admin_listener, admin.clone()) => result?,
+        result = admin_socket::serve(socket_path, admin) => result?,
+        result = agent_tls::serve(agent_listener, agent, workload, tls) => result?,
+        result = tokio::signal::ctrl_c() => result?,
+        () = async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(15));
+            loop {
+                tick.tick().await;
+                if let Ok(mut approvals) = approvals.lock() { approvals.prune(); }
+                if let Ok(mut pending) = connection_selection.lock() { pending.prune(); }
+            }
+        } => unreachable!(),
+    }
+    Ok(())
+}

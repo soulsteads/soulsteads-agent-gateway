@@ -1,0 +1,15 @@
+{
+  "domains": {"allow": ["*.github.com", "github.com"], "deny": ["github.com"]},
+  "decision_model": {
+    "endpoint": "http://127.0.0.1:9123/v1/chat/completions",
+    "model": "smoke-fixture"
+  },
+  "routes": {
+    "rust-repo": {"method": "GET", "url": "https://api.github.com/repos/rust-lang/rust", "review": {"deny_on": ["confidential"]}},
+    "tokio-repo": {"method": "GET", "url": "https://api.github.com/repos/tokio-rs/tokio"},
+    "domain-denied": {"method": "GET", "url": "https://github.com/rust-lang/rust", "review": {"deny_on": ["confidential"]}},
+    "review-veto": {"method": "GET", "url": "https://api.github.com/repos/rust-lang/rust", "review": {"deny_on": ["confidential"]}},
+    "review-error": {"method": "GET", "url": "https://api.github.com/repos/rust-lang/rust", "review": {"deny_on": ["confidential"]}}
+  },
+  "agents": {"demo-reader": ["rust-repo", "domain-denied", "review-veto", "review-error"]}
+}

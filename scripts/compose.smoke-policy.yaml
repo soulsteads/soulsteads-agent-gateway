@@ -1,0 +1,19 @@
+services:
+  gateway:
+    volumes:
+      - ./scripts/smoke-policy.json:/etc/agent-gateway/gateway.json:ro
+  classifier:
+    image: python:3.12-alpine
+    network_mode: "service:gateway"
+    user: "65534:65534"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    command: ["python", "-B", "-u", "/fixture.py"]
+    volumes:
+      - ./scripts/smoke-classifier.py:/fixture.py:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 9123), 1).close()"]
+      interval: 1s
+      timeout: 2s
+      retries: 10
