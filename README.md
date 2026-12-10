@@ -10,7 +10,9 @@ For example, a release agent can check a build automatically and request a produ
 
 ![Policy dashboard showing workload access decisions, gateway protection coverage, and a filterable rule explorer](docs/screenshots/operator-console.png)
 
-## What you can control
+<a name="what-you-can-control"></a>
+
+## What you can do
 
 | Capability | What it gives you |
 | --- | --- |

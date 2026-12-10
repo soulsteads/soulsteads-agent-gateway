@@ -9,12 +9,15 @@ source_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 
 usage() {
     cat >&2 <<'USAGE'
+Install the Soulsteads Agent Gateway service to give agents scoped access to external tools.
+
 Usage: install-service.sh --user|--system install|update [BINARY]
        install-service.sh --user|--system uninstall
 
 --user manages your own systemd instance. Run --system as root (for example via sudo).
 Without BINARY, use the release binary in this checkout, find it on PATH, or build it with Cargo.
 Uninstall removes only the managed unit and executable. Configuration and state are preserved.
+Documentation: https://github.com/soulsteads/soulsteads-agent-gateway/blob/main/docs/service.md
 USAGE
     exit 2
 }
