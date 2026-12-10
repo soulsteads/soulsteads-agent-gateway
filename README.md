@@ -1,5 +1,8 @@
 # Soulsteads Agent Gateway
 
+[![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
+[![GitHub Actions checks](https://github.com/soulsteads/soulsteads-agent-gateway/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/soulsteads/soulsteads-agent-gateway/actions/workflows/ci.yml)
+
 **Keep agents off the public internet.** Soulsteads lets an isolated agent use an external service through specific operations you approve. In the restricted deployment, the workload’s network rules allow it to reach the gateway and block direct internet egress, including public DNS. The gateway opens its own HTTPS connection to the configured vendor destination.
 
 **Agents never receive the vendor’s API key.** Each agent gets a short-lived gateway key scoped to its permitted operations. Provider keys, passwords, and session cookies stay inside the trusted gateway and credential service. An operator can revoke one agent without rotating a shared provider key.
