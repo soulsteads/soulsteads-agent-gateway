@@ -8,7 +8,7 @@ For example, a release agent can check a build automatically and request a produ
 
 [Quick start](#try-it) · [Deployment](docs/containers.md) · [Operator guide](docs/operator-console.md) · [Qualification results](docs/qualification.md)
 
-![Policy dashboard showing workload access decisions, gateway protection coverage, and a filterable rule explorer](docs/screenshots/operator-console.png)
+See [how to read the policy dashboard](docs/operator-console.md#read-the-policy-dashboard) to inspect workload decisions, protection coverage, and the rules behind each operation.
 
 ## What you can control
 
@@ -48,6 +48,6 @@ For a production workload, follow the [restricted deployment guide](docs/contain
 - [Provider credentials and OAuth](docs/provider-custody.md) · [Gmail, Facebook Page and Instagram read connectors](docs/connected-accounts.md)
 - [Policy plugins](docs/plugins.md) · [Configuration and API reference](docs/gateway-reference.md)
 - [Audit export and alerts](docs/audit-operations.md) · [Backup and recovery](docs/recovery.md)
-- [Signed releases, upgrades and rollback](docs/releases.md) · [Roadmap](PLAN.md)
+- [Signed releases, upgrades and rollback](docs/releases.md)
 
 Licensed under [Apache 2.0](LICENSE). [Project attribution](NOTICE)
