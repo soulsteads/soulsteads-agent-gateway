@@ -15,7 +15,7 @@ For example, a release agent can check a build automatically and request a produ
 
 Use **Gateway** when an agent needs controlled access to an outside service, such as checking a build. Use [Model Router](https://github.com/soulsteads/soulsteads-model-router) when an application needs one endpoint for the model servers you already run. Gateway is not a model server or a general-purpose web proxy.
 
-![Policy dashboard showing workload access decisions, gateway protection coverage, and a filterable rule explorer](docs/screenshots/operator-console.png)
+See [how to read the policy dashboard](docs/operator-console.md#read-the-policy-dashboard) to inspect workload decisions, protection coverage, and the rules behind each operation.
 
 [![An isolated agent requests an action. Gateway policy allows it automatically, waits for human approval, or denies it. The gateway uses the provider key for permitted calls; the agent never receives it.](docs/diagrams/gateway-overview.svg)](docs/diagrams/gateway-overview.svg)
 
@@ -66,6 +66,5 @@ For a production workload, follow the [restricted deployment guide](docs/contain
 - **Connect an external service:** [Set up provider credentials or OAuth](docs/provider-custody.md), [browse supported read connectors](docs/connected-accounts.md), or [set up vault autofill](docs/vault-autofill.md) with the [Bitwarden plugin](docs/bitwarden-plugin.md).
 - **Configure policy:** [Read the configuration and API reference](docs/gateway-reference.md) or [extend policy with plugins](docs/plugins.md).
 - **Operate the gateway:** [Export audit records and set alerts](docs/audit-operations.md), [back up and recover](docs/recovery.md), or [upgrade and roll back](docs/releases.md).
-- [Signed releases, upgrades and rollback](docs/releases.md) · [Roadmap](PLAN.md)
 
 Licensed under [Apache 2.0](LICENSE). [Project attribution](NOTICE)
