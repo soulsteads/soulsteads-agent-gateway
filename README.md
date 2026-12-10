@@ -6,6 +6,8 @@
 
 For example, a release agent can check a build automatically and request a production promotion that needs two approvers. It cannot open an arbitrary URL, contact the build service directly, or take the vendor credential to another machine.
 
+Use **Gateway** when an agent needs controlled access to an outside service, such as checking a build. Use [Model Router](https://github.com/soulsteads/soulsteads-model-router) when an application needs one endpoint for the model servers you already run. Gateway is not a model server or a general-purpose web proxy.
+
 [Quick start](#try-it) · [Deployment](docs/containers.md) · [Operator guide](docs/operator-console.md) · [Qualification results](docs/qualification.md)
 
 ![Policy dashboard showing workload access decisions, gateway protection coverage, and a filterable rule explorer](docs/screenshots/operator-console.png)
@@ -44,12 +46,10 @@ For a production workload, follow the [restricted deployment guide](docs/contain
 
 ## Guides
 
-- [Agent skill: request workload enrollment](.agents/skills/gateway-enrollment/SKILL.md)
-- [Operator console, SSO and decision models](docs/operator-console.md)
-- [Vault autofill and supported sign-in methods](docs/vault-autofill.md) · [Bitwarden plugin setup](docs/bitwarden-plugin.md)
-- [Provider credentials and OAuth](docs/provider-custody.md) · [Gmail, Facebook Page and Instagram read connectors](docs/connected-accounts.md)
-- [Policy plugins](docs/plugins.md) · [Configuration and API reference](docs/gateway-reference.md)
-- [Audit export and alerts](docs/audit-operations.md) · [Backup and recovery](docs/recovery.md)
+- **Give an agent access:** [Request enrollment](.agents/skills/gateway-enrollment/SKILL.md) and [review access in the operator console](docs/operator-console.md).
+- **Connect an external service:** [Set up provider credentials or OAuth](docs/provider-custody.md), [browse supported read connectors](docs/connected-accounts.md), or [set up vault autofill](docs/vault-autofill.md) with the [Bitwarden plugin](docs/bitwarden-plugin.md).
+- **Configure policy:** [Read the configuration and API reference](docs/gateway-reference.md) or [extend policy with plugins](docs/plugins.md).
+- **Operate the gateway:** [Export audit records and set alerts](docs/audit-operations.md), [back up and recover](docs/recovery.md), or [upgrade and roll back](docs/releases.md).
 - [Signed releases, upgrades and rollback](docs/releases.md) · [Roadmap](PLAN.md)
 
 Licensed under [Apache 2.0](LICENSE). [Project attribution](NOTICE)
