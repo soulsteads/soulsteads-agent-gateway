@@ -170,6 +170,6 @@ NODE_PATH="$qa_dir/node_modules" PLAYWRIGHT_CHROMIUM_EXECUTABLE="$(command -v ch
   node scripts/console-browser-smoke.cjs target/debug/soulsteads-agent-gateway "$qa_dir/screenshots"
 ```
 
-[Desktop route inventory](screenshots/console-desktop.png) · [Mobile policy editor](screenshots/console-policy-mobile.png)
+The test writes `console-desktop.png` and `console-policy-mobile.png` to the screenshot directory you pass above.
 
 Managed requests return a generated `X-Request-ID`. Use it to match the operator or workload request to its intent, any model or plugin verdicts, and its final HTTP status in the audit export. The gateway records verdict labels and plugin aliases. Prompts, plugin data and credential values stay outside the audit journal.
