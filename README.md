@@ -15,6 +15,8 @@ Use **Gateway** when an agent needs controlled access to an outside service, suc
 
 ![Policy dashboard showing workload access decisions, gateway protection coverage, and a filterable rule explorer](docs/screenshots/operator-console.png)
 
+[![An isolated agent requests an action. Gateway policy allows it automatically, waits for human approval, or denies it. The gateway uses the provider key for permitted calls; the agent never receives it.](docs/diagrams/gateway-overview.svg)](docs/diagrams/gateway-overview.svg)
+
 <a name="what-you-can-control"></a>
 
 ## What you can do
