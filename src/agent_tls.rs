@@ -817,10 +817,8 @@ mod tests {
 
         const ADMIN_KEY: &str = "workload-enrollment-fixture-bootstrap-key";
         const PASSWORD: &str = "workload-enrollment-fixture-owner-password";
-        let dir = env::temp_dir().join(format!(
-            "gateway-enrollment-test-{}",
-            crate::random::<16>().unwrap()
-        ));
+        // macOS runner temp roots are long and Unix sockets have a small path limit.
+        let dir = env::temp_dir().join(format!("gw-{}", crate::random::<12>().unwrap()));
         std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
         struct Cleanup(PathBuf);
         impl Drop for Cleanup {
@@ -976,7 +974,7 @@ mod tests {
             serde_json::from_str(line.trim_start_matches("data: ")).unwrap()
         }
 
-        let worker_socket = dir.join("browser-worker.sock");
+        let worker_socket = dir.join("s");
         let worker_listener = tokio::net::UnixListener::bind(&worker_socket).unwrap();
         let worker_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let observed_calls = worker_calls.clone();
