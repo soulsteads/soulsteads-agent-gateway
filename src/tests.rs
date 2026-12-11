@@ -750,7 +750,7 @@ fn malformed_domain_policies_fail_config_loading() {
             "example..com",
             "foo*example.com",
             " example.com",
-            "foo.example.com@other.com",
+            "fixture@example.test",
             "127.0.0.1",
             "0x7f.1",
             "example.com%2e",
