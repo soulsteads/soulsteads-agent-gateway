@@ -146,6 +146,15 @@ async function stopGateway(process) {
     await page.getByRole('navigation').getByRole('link',{name:'Dashboard',exact:true}).waitFor();
     assert.equal(await page.getByRole('navigation').getByRole('link',{name:'Dashboard',exact:true}).getAttribute('aria-current'), 'location');
     await nav(page, 'Effective routes');
+    await nav(page, 'Audit log');
+    await page.goBack();
+    await page.waitForURL('**/console#routes');
+    assert.equal(await page.getByRole('navigation').getByRole('link',{name:'Effective routes',exact:true}).getAttribute('aria-current'), 'location');
+    await page.goForward();
+    await page.waitForURL('**/console#audit');
+    assert.equal(await page.getByRole('navigation').getByRole('link',{name:'Audit log',exact:true}).getAttribute('aria-current'), 'location');
+    await page.goBack();
+    await page.waitForURL('**/console#routes');
     const operations = page.getByRole('list', {name:'Effective operations'});
     await operations.getByText('update', {exact:true}).waitFor();
     await operations.getByText('Model review required', {exact:true}).waitFor();
