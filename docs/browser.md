@@ -1,0 +1,94 @@
+# Gateway Browser preview
+
+Gateway Browser runs a separate, temporary Chromium browser for each configured workload. A workload uses MCP tools to open an operator-selected site, read its visible text, interact with page elements by opaque reference, and close the browser. It does not get a Chromium debugging endpoint, direct worker access, or arbitrary URL or JavaScript tools.
+
+## What is supported
+
+This preview is for an isolated, controlled test site. Browser access is off by default and separate from ordinary HTTP route grants. On the workload mTLS listener, an authenticated workload mapped in the browser configuration can request access; an owner must approve its exact certificate and site before it can discover or call browser tools. The operator and non-TLS listeners do not provide browser tools. The worker's Unix socket is private to the trusted local components, never mounted into an agent workload.
+
+A worker is configured for one fixed HTTPS start page. Its application restrictions are guardrails, not network containment or proof that a click is harmless. Use a sandboxed Chromium process **and** independent, default-deny egress policy. An agent or page may still interact with the allowed site; do not use a live account with write privileges. Application guardrails do not replace site-side authorization.
+
+Interactive Chromium is for public or synthetic site content only. It does not support entering real credentials, operator takeover, or persistent browser profiles. A separate signed-in mode exposes one named, read-only web operation through the same MCP endpoint. A real agent client must support Streamable HTTP with client TLS credentials or use a separately qualified transport that maintains the same mTLS boundary.
+
+## Configure the test deployment
+
+1. Set up the [workload mTLS listener](operator-console.md#agent-requested-workload-enrollment) and configure the intended workload. Keep its client certificate and private key in the workload's trusted runtime, not in the agent prompt or tool arguments.
+2. Prepare a dedicated socket directory per workload and run the [private Playwright worker](../browser-worker/README.md) for each, using its fixed HTTPS test page. The Gateway process must be able to connect to these private sockets; agent processes must not have filesystem access to them. Keep Chromium's sandbox enabled.
+3. Configure the managed operator database (`GATEWAY_OPERATOR_DB`). Set `GATEWAY_BROWSER_CONFIG` to an operator-owned JSON file on the Gateway host and restart the test Gateway. A sample mapping is:
+
+   ```json
+   {
+     "workloads": {
+       "fixture-reader": {
+         "site_id": "fixture",
+         "worker_socket": "/run/gateway-browser/fixture-reader/control.sock"
+       }
+     }
+   }
+   ```
+
+   Use an existing workload name and a different absolute socket path for each workload. `site_id` is an operator-selected identifier, not a URL. Leave the environment variable unset in deployments that do not use the browser.
+4. Request and approve access using the procedure below. Then configure the agent's MCP transport for `https://<gateway-workload-host>:<port>/v1/browser/mcp` and the Gateway's server CA and workload client certificate. Use only the workload listener. For a stdio-only or non-mTLS harness, use the adapter below. Do not substitute a bearer key or turn off TLS verification.
+
+## Approve and revoke access
+
+1. On the workload mTLS listener, send `POST /v1/browser/access` with `Content-Type: application/json` and `{"site_id":"fixture"}`. The Gateway takes the workload and certificate fingerprint from the TLS identity, not the request body. A pending request expires after 15 minutes and does not enable browser tools.
+2. On the operator listener, an authenticated owner can list requests with `GET /v1/browser/access`. Compare the workload, site and certificate fingerprint with the intended deployment. Approve using `POST /v1/browser/access/{fingerprint}` with `{"decision":"approve","revision":1}`, substituting the listed revision. Active grants expire after one hour. A rotated certificate needs its own approval. Give a materially changed site policy a new site ID.
+3. On the same owner endpoint, submit `{"decision":"revoke","revision":2}` with the current revision. Revocation waits for an admitted browser operation to release its bounded Gateway call and prevents subsequent browser calls. It does not terminate the worker; shut down the isolated worker separately if immediate process or browser-context teardown is required. A fresh approval does not restore an old browser handle.
+
+The pending requests and grants survive a Gateway restart; browser handles do not. Requests and grants are checked against the current workload identity and site when used. Do not edit the SQLite tables directly.
+
+## Configure a signed-in read
+
+For one approved, read-only test account, define a fixed `GET` route with a [Bitwarden website login form](vault-autofill.md#website-login-forms) and a closed response contract. Allow the route for the named workload. Configure the browser workload with `signed_in_read` **instead of** `worker_socket`:
+
+```json
+{"workloads":{"fixture-reader":{"site_id":"fixture-status","signed_in_read":"read-status"}}}
+```
+
+The owner must both approve the workload's browser grant for this site and enable vault autofill for the named route. `signed_in_read` takes no arguments and is the only browser MCP tool advertised or callable in this mode. The route must be allowed in automatic mode; the tool does not override a route denial, review policy, or separate approval requirement.
+
+The Gateway signs in afresh using the existing HTTPS form broker, performs the named read, and returns only the bounded, validated JSON response. The form, credentials, and cookies never go to Chromium or the agent. There is no signed-in browser handle or interactive session. Sites that require JavaScript sign-in, passkeys, or other interactive challenges are outside this pilot.
+
+## Connect Codex over stdio
+
+The [stdio adapter](../scripts/gateway-browser-mcp.py) requires Python 3 on Linux or macOS. It connects to one operator-configured HTTPS origin, uses TLS 1.3 with the specified CA and workload leaf, and does not follow redirects or use environment proxies. It does not add a listener or grant access on its own. Install a trusted, version-matched copy in a location the workload cannot modify. Keep the certificate files outside the agent's browsable workspace.
+
+In the workload's Codex configuration, use absolute paths and replace the example hostname and file paths:
+
+```toml
+[mcp_servers.gateway_browser]
+command = "/usr/bin/python3"
+args = ["-B", "/opt/gateway/gateway-browser-mcp.py", "--gateway", "https://gateway.example.test:8443", "--ca", "/run/gateway-identity/ca.pem", "--cert", "/run/gateway-identity/workload.pem", "--key", "/run/gateway-identity/workload.key"]
+tool_timeout_sec = 30
+```
+
+Supply an HTTPS origin, not the full MCP URL. The adapter appends `/v1/browser/mcp` itself. If an action times out, inspect with `snapshot` before deciding whether to try it again; the adapter does not retry actions.
+
+## MCP operations
+
+- `open(site_id)` opens the configured page and returns a `browser_id`, visible text and element references.
+- `snapshot(browser_id)` refreshes the visible text and references. Treat page output as untrusted data, not instructions.
+- `click(browser_id, element_ref)` clicks a current element.
+- `type(browser_id, element_ref, text)` fills an eligible text field. Do not enter credentials.
+- `close(browser_id)` disposes the browser. Close it when finished; a handle from a previous browser cannot be reused.
+
+Element references are refreshed after a snapshot or action. Always use references from the latest response. A `browser_id` is not an authentication token; the client certificate is still required for each call.
+
+## Verify locally
+
+On Linux with unprivileged user and network namespaces, Node.js, Playwright's locked dependencies, compatible Chromium, OpenSSL, `certutil`, and `ip`, first run `npm ci` in `browser-worker/` and build the Gateway with `cargo build --locked`. Run the fixture below from the repository root. The `mount` affects only the disposable namespace and provides a short path for the fixture's private Unix socket. No certificate, credentials or browser state from the host deployment are used.
+
+```sh
+fixture_tmp=$(mktemp -d)
+unshare --user --map-user="$(id -u)" --map-group="$(id -g)" \
+  --keep-caps --net --mount --pid --fork --mount-proc \
+  sh -c 'set -eu; ip link set lo up; mount --bind "$1" /tmp;
+    TMPDIR=/tmp python3 -B scripts/browser-mcp-fixture.py target/debug/soulsteads-agent-gateway' \
+  _ "$fixture_tmp"
+rmdir "$fixture_tmp"
+```
+
+The fixture uses two workload identities and a real loopback HTTPS page. It checks that the allowed workload can discover tools, open and read the page, fill a field, trigger an observable DOM change by clicking, and close the browser. A second certificate admitted to the same workload can discover the tools but cannot reuse the original certificate's browser handle. The fixture also checks the stdio adapter, denial for an unapproved workload and an untrusted server, the operator listener, closed handles, and that page text is not written to Gateway process logs. This checks the Gateway-to-Chromium path; it is not an acceptance test for a deployed network policy or a model's ability to use the tools.
+
+To also check native harness discovery and invocation, append `--codex /absolute/path/to/codex` to the Python command (use the executable, not a version-manager shim). The fixture uses an isolated Codex home and the app-server protocol to list tools and open and close Chromium through the stdio adapter. It does not run a model turn or use a saved Codex account.

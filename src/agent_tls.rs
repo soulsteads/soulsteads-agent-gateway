@@ -122,6 +122,10 @@ impl Identity {
     pub(crate) fn enrolled_leaf(&self) -> Option<Fingerprint> {
         self.enrolled.then_some(self.pin)
     }
+
+    pub(crate) fn fingerprint(&self) -> Fingerprint {
+        self.pin
+    }
 }
 
 #[derive(Clone)]
@@ -172,7 +176,7 @@ impl Tls {
         Self::from_path(app, PathBuf::from(path)).map(Some)
     }
 
-    fn from_path(app: &App, source: PathBuf) -> Result<Arc<Self>, Box<dyn Error>> {
+    pub(crate) fn from_path(app: &App, source: PathBuf) -> Result<Arc<Self>, Box<dyn Error>> {
         let snapshot = Snapshot::load(app, &source)?;
         snapshot.check_enrollments(app)?;
         let tls = Arc::new(Self {
@@ -397,23 +401,54 @@ pub(crate) async fn serve(
     agent: Router,
     app: App,
     tls: Option<Arc<Tls>>,
+    browser_config: Option<crate::browser::BrowserConfig>,
 ) -> io::Result<()> {
     let Some(tls) = tls else {
         return axum::serve(listener, agent).await;
     };
     let listener = TlsListener::new(listener, tls.clone());
-    let agent = agent
-        .merge(
-            Router::new()
-                .route("/v1/workload/keys", post(issue))
-                .merge(crate::workload_enrollment::workload_routes())
-                .route_layer(middleware::from_fn_with_state(
-                    app.clone(),
-                    crate::audit::observe,
-                ))
-                .with_state(app.clone()),
-        )
-        .layer(middleware::from_fn_with_state((app, tls), authenticate));
+    let mut protected = Router::new()
+        .route("/v1/workload/keys", post(issue))
+        .merge(crate::workload_enrollment::workload_routes())
+        .route_layer(middleware::from_fn_with_state(
+            app.clone(),
+            crate::audit::observe,
+        ))
+        .with_state(app.clone());
+    if let Some(config) = &browser_config {
+        config
+            .validate(&app)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+    }
+    let browser_config = browser_config.map(Arc::new);
+    if let Some(config) = &browser_config {
+        use rmcp::transport::streamable_http_server::{
+            StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
+        };
+        let service = crate::browser::BrowserService::new(config.clone(), Some(app.clone()));
+        let mcp = StreamableHttpService::new(
+            move || Ok(crate::browser::Tools::new(service.clone())),
+            LocalSessionManager::default().into(),
+            StreamableHttpServerConfig {
+                stateful_mode: false,
+                ..Default::default()
+            },
+        );
+        protected = protected
+            .merge(
+                crate::browser_access::workload_routes(config.clone())
+                    .route_layer(middleware::from_fn_with_state(
+                        app.clone(),
+                        crate::audit::observe,
+                    ))
+                    .with_state(app.clone()),
+            )
+            .nest_service("/v1/browser/mcp", mcp);
+    }
+    let agent = agent.merge(protected).layer(middleware::from_fn_with_state(
+        (app, tls, browser_config),
+        authenticate,
+    ));
     axum::serve(
         listener,
         agent.into_make_service_with_connect_info::<PeerIdentity>(),
@@ -422,7 +457,11 @@ pub(crate) async fn serve(
 }
 
 async fn authenticate(
-    State((app, tls)): State<(App, Arc<Tls>)>,
+    State((app, tls, browser_config)): State<(
+        App,
+        Arc<Tls>,
+        Option<Arc<crate::browser::BrowserConfig>>,
+    )>,
     mut req: Request,
     next: Next,
 ) -> Response {
@@ -505,14 +544,35 @@ async fn authenticate(
             return error_response(status);
         }
     }
-    req.extensions_mut().insert(Identity {
+    let identity = Identity {
         agent,
         tls,
         peer,
         pin,
         enrolled,
         enrollments: app.enrollments.clone(),
-    });
+    };
+    if req.uri().path() == "/v1/browser/mcp" || req.uri().path().starts_with("/v1/browser/mcp/") {
+        let allowed = (|| {
+            let site = browser_config
+                .as_ref()
+                .and_then(|config| config.site_for(&identity.agent))
+                .ok_or(StatusCode::UNAUTHORIZED)?;
+            let store = app.accounts.as_deref().ok_or(StatusCode::UNAUTHORIZED)?;
+            let _identity = identity.hold(&identity.agent)?;
+            crate::browser_access::require(store, &identity, site)
+        })();
+        if let Err(status) = allowed {
+            return error_response(status);
+        }
+    }
+    if req.uri().path() == "/v1/browser/access" {
+        req.extensions_mut().insert(crate::audit::Actor(format!(
+            "workload-certificate/{}",
+            crate::workload_enrollment::format_pin(&pin)
+        )));
+    }
+    req.extensions_mut().insert(identity);
     next.run(req).await
 }
 
@@ -663,7 +723,7 @@ mod tests {
         let (_, agent) = crate::routers(app.clone());
         let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("https://{}", socket.local_addr().unwrap());
-        let run = tokio::spawn(serve(socket, agent, app.clone(), Some(tls.clone())));
+        let run = tokio::spawn(serve(socket, agent, app.clone(), Some(tls.clone()), None));
         let old_client = client(&g1.cert, &w1.1, &w1.2);
         let mint = |client: &reqwest::Client, origin: &str| {
             client
@@ -690,6 +750,7 @@ mod tests {
             other_router,
             other_app,
             Some(other_tls),
+            None,
         ));
         let second_client = client(&g2.cert, &w2.1, &w2.2);
         let other_response = mint(&second_client, &other_origin).send().await.unwrap();
@@ -829,6 +890,7 @@ mod tests {
         async fn start(
             app: App,
             source: &Path,
+            browser_config: Option<&Path>,
         ) -> (
             Arc<Tls>,
             String,
@@ -845,8 +907,12 @@ mod tests {
             let admin_task =
                 tokio::spawn(async move { axum::serve(admin_socket, admin).await.unwrap() });
             let security = tls.clone();
+            let browser = browser_config
+                .map(crate::browser::BrowserConfig::load)
+                .transpose()
+                .unwrap();
             let secure_task = tokio::spawn(async move {
-                serve(secure_socket, agent, app, Some(security))
+                serve(secure_socket, agent, app, Some(security), browser)
                     .await
                     .unwrap()
             });
@@ -886,8 +952,60 @@ mod tests {
             .await
         }
 
+        async fn mcp(
+            client: &reqwest::Client,
+            origin: &str,
+            body: serde_json::Value,
+        ) -> (StatusCode, String) {
+            let response = client
+                .post(format!("{origin}/v1/browser/mcp"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::ACCEPT, "application/json, text/event-stream")
+                .body(body.to_string())
+                .send()
+                .await
+                .unwrap();
+            let status = response.status();
+            (status, response.text().await.unwrap())
+        }
+        fn sse_json(body: &str) -> serde_json::Value {
+            let line = body
+                .lines()
+                .find(|line| line.starts_with("data: "))
+                .unwrap();
+            serde_json::from_str(line.trim_start_matches("data: ")).unwrap()
+        }
+
+        let worker_socket = dir.join("browser-worker.sock");
+        let worker_listener = tokio::net::UnixListener::bind(&worker_socket).unwrap();
+        let worker_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let observed_calls = worker_calls.clone();
+        let worker_app = Router::new().route(
+            "/v1/control",
+            post(move |Json(request): Json<serde_json::Value>| {
+                let observed_calls = observed_calls.clone();
+                async move {
+                    observed_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let response = if request["op"] == "close" {
+                        json!({"closed":true})
+                    } else {
+                        json!({"text":"fixture page","refs":[]})
+                    };
+                    ([(header::CONTENT_TYPE, "application/json")], Json(response))
+                }
+            }),
+        );
+        tokio::spawn(async move { axum::serve(worker_listener, worker_app).await.unwrap() });
+        let browser_config = dir.join("browser.json");
+        std::fs::write(
+            &browser_config,
+            json!({"workloads":{"worker":{"site_id":"fixture","worker_socket":worker_socket}}})
+                .to_string(),
+        )
+        .unwrap();
         let app = new_app();
-        let (tls, admin, origin, admin_task, secure_task) = start(app.clone(), &source).await;
+        let (tls, admin, origin, admin_task, secure_task) =
+            start(app.clone(), &source, Some(&browser_config)).await;
         let operator = reqwest::Client::builder().no_proxy().build().unwrap();
         let legacy = client(&server.cert, &legacy_leaf, &legacy_key);
         let workload = client(&server.cert, &new_leaf, &new_key);
@@ -979,6 +1097,106 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{approved}");
         assert_eq!(approved["state"], "active");
         assert_eq!(approved["revision"], 2);
+        for (client, pin) in [(&workload, &new_pin), (&legacy, &legacy_pin)] {
+            let (status, pending) = json_request(
+                client.post(format!("{origin}/v1/browser/access")),
+                json!({"site_id":"fixture"}),
+            )
+            .await;
+            assert_eq!(status, StatusCode::CREATED, "{pending}");
+            let (status, active) = json_request(
+                operator
+                    .post(format!("{admin}/v1/browser/access/{pin}"))
+                    .bearer_auth(owner),
+                json!({"decision":"approve","revision":pending["revision"]}),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{active}");
+            assert_eq!(active["state"], "active");
+        }
+        let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"fixture","version":"1"}}});
+        let (status, body) = mcp(&workload, &origin, init).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(sse_json(&body)["result"]["protocolVersion"], "2025-03-26");
+        let (status, _) = mcp(
+            &workload,
+            &origin,
+            json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+        let (status, body) = mcp(
+            &workload,
+            &origin,
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(
+            sse_json(&body)["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|tool| tool["name"] == "open")
+        );
+        let (status, body) = mcp(&workload, &origin, json!({"jsonrpc":"2.0","id":33,"method":"tools/call","params":{"name":"open","arguments":{"site_id":"not-configured"}}})).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(worker_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        let (status, body) = mcp(&workload, &origin, json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"open","arguments":{"site_id":"fixture"}}})).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let opened = sse_json(&body);
+        let open_data: serde_json::Value =
+            serde_json::from_str(opened["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        let browser_id = open_data["browser_id"].as_str().unwrap();
+        assert_eq!(open_data["text"], "fixture page");
+        let (status, body) = mcp(
+            &legacy,
+            &origin,
+            json!({"jsonrpc":"2.0","id":34,"method":"tools/call","params":{"name":"snapshot","arguments":{"browser_id":browser_id}}}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(sse_json(&body)["error"]["code"], -32600, "{body}");
+        assert_eq!(worker_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let (status, body) = mcp(&workload, &origin, json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"snapshot","arguments":{"browser_id":browser_id}}})).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(worker_calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert!(
+            operator
+                .post(format!(
+                    "http://{}/v1/browser/mcp",
+                    origin.trim_start_matches("https://")
+                ))
+                .send()
+                .await
+                .is_err()
+        );
+        assert!(
+            operator
+                .post(format!("{origin}/v1/browser/mcp"))
+                .send()
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            mcp(
+                &other,
+                &origin,
+                json!({"jsonrpc":"2.0","id":5,"method":"tools/list","params":{}})
+            )
+            .await
+            .0,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            operator
+                .post(format!("{admin}/v1/browser/mcp"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::NOT_FOUND
+        );
         assert_eq!(
             enroll(&workload, &origin, "worker").await.1["state"],
             "active"
@@ -1040,11 +1258,23 @@ mod tests {
         let _ = admin_task.await;
         let _ = secure_task.await;
         drop(app);
-        let (tls, admin, origin, admin_task, secure_task) = start(new_app(), &source).await;
+        let (tls, admin, origin, admin_task, secure_task) =
+            start(new_app(), &source, Some(&browser_config)).await;
         let (status, login) =
             json_request(operator.post(format!("{admin}/v1/auth/login")), credentials).await;
         assert_eq!(status, StatusCode::OK);
         let owner = login["token"].as_str().unwrap();
+        assert_eq!(
+            mcp(
+                &workload,
+                &origin,
+                json!({"jsonrpc":"2.0","id":5,"method":"tools/list","params":{}})
+            )
+            .await
+            .0,
+            StatusCode::OK,
+            "active browser approval did not survive a Gateway restart"
+        );
         let (status, minted) = mint(&workload, &origin).await;
         assert_eq!(status, StatusCode::CREATED, "{minted}");
         let key = minted["key"].as_str().unwrap();
@@ -1057,6 +1287,18 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{revoked}");
         assert_eq!(revoked["state"], "revoked");
         assert_eq!(revoked["revision"], 3);
+        // Authentication is revoked on the same pooled mTLS client; this does not claim worker shutdown.
+        assert_eq!(
+            mcp(
+                &workload,
+                &origin,
+                json!({"jsonrpc":"2.0","id":6,"method":"tools/list","params":{}})
+            )
+            .await
+            .0,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(worker_calls.load(std::sync::atomic::Ordering::SeqCst), 2);
         assert_eq!(
             workload
                 .get(format!("{origin}/v1/client.py"))
@@ -1082,7 +1324,19 @@ mod tests {
         assert!(Tls::from_path(&fresh, source.clone()).is_err());
         drop(fresh);
         write_config(true, None);
-        let (_, _, origin, admin_task, secure_task) = start(new_app(), &source).await;
+        let (_, _, origin, admin_task, secure_task) = start(new_app(), &source, None).await;
+        assert_eq!(mint(&legacy, &origin).await.0, StatusCode::CREATED);
+        assert_eq!(
+            mcp(
+                &legacy,
+                &origin,
+                json!({"jsonrpc":"2.0","id":7,"method":"tools/list","params":{}})
+            )
+            .await
+            .0,
+            StatusCode::UNAUTHORIZED,
+            "a listener without its own browser configuration must not expose browser MCP"
+        );
         assert_eq!(mint(&workload, &origin).await.0, StatusCode::UNAUTHORIZED);
         assert_eq!(
             enroll(&workload, &origin, "worker").await.0,
