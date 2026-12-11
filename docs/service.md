@@ -1,4 +1,26 @@
-# Install as a systemd service
+# Install a Gateway service
+
+## macOS LaunchAgent
+
+From a source checkout, build and install the binary at a stable path, then
+prepare and load a loopback-only per-user demo from a logged-in session.
+
+```sh
+cargo install --locked --path .
+python3 scripts/install-launch-agent.py "$(command -v soulsteads-agent-gateway)"
+launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/org.soulsteads.agent-gateway.plist"
+launchctl print "gui/$(id -u)/org.soulsteads.agent-gateway"
+```
+
+Open <http://127.0.0.1:8081/console>. The bootstrap key, policy and operator
+database live under `~/Library/Application Support/Soulsteads Gateway`. The
+database's adjacent `.lock` file coordinates the Gateway and offline recovery
+processes. Keep it with the database while either process is running. The
+installer preserves an existing policy and credential and refuses to overwrite
+a LaunchAgent. To stop the service, use
+`launchctl bootout "gui/$(id -u)/org.soulsteads.agent-gateway"`.
+
+## Linux systemd
 
 The installer starts a managed gateway with a local operator console and two public, read-only GitHub demo operations. It installs a private bootstrap credential and stores operator accounts, policy revisions, and audit history in SQLite. Choose a user service for an individual trial. Use a system service when a machine administrator should manage its lifetime and files.
 

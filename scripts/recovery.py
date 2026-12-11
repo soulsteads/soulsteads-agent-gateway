@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -106,9 +107,31 @@ def decrypt(args, payload):
         raise ValueError("snapshot signature does not match the trusted fingerprint")
 
 
+@contextlib.contextmanager
+def stopped_database(path):
+    if sys.platform != "darwin":
+        with path.open("rb") as file:
+            fcntl.flock(file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            yield
+        return
+    database = path.lstat()
+    if not stat.S_ISREG(database.st_mode) or database.st_nlink != 1:
+        raise ValueError("preserved database must be a regular file without aliases")
+    lock_path = path.with_name(path.name + ".lock")
+    descriptor = os.open(lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    try:
+        info = os.fstat(descriptor)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                or info.st_nlink != 1 or info.st_mode & 0o077):
+            raise ValueError("operator lock must be an owner-private regular file")
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+    finally:
+        os.close(descriptor)
+
+
 def merge_newer(restored, newer_path, database_id):
-    with newer_path.open("rb") as file:
-        fcntl.flock(file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with stopped_database(newer_path):
         with contextlib.closing(readonly(newer_path)) as newer:
             checked(newer)
             if identity(newer) != database_id:
