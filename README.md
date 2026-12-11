@@ -41,6 +41,8 @@ cd soulsteads-agent-gateway
 
 Open the console URL printed by the installer, create your owner account, and use the **Policy dashboard** to inspect the sample workload’s operations. **Workload keys** is where you enroll an agent or issue its scoped access. For a machine-wide service, use `sudo ./scripts/install-service.sh --system install`. [Service setup, update and removal](docs/service.md)
 
+On macOS, use the [per-user launchd setup](docs/service.md#macos-launchagent).
+
 To verify **network isolation**, run the disposable Docker Compose smoke test. It performs a live GitHub read through the gateway and checks that the isolated workload cannot reach GitHub directly.
 
 ```sh

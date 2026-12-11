@@ -31,6 +31,45 @@ const LOGIN_WINDOW: Duration = Duration::from_secs(60);
 const LOGIN_LIMIT: u8 = 10;
 const LOGIN_BUCKET_LIMIT: usize = 256;
 
+#[cfg(target_os = "macos")]
+fn process_lock_file(path: &Path) -> std::io::Result<File> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+
+    // Darwin's flock can conflict with SQLite's own locks on the database.
+    // Only allow a single-linked database so aliases cannot choose a second lock.
+    let database = fs::symlink_metadata(path)?;
+    if !database.is_file() || database.nlink() != 1 {
+        return Err(std::io::Error::other(
+            "operator database must be a regular file without aliases",
+        ));
+    }
+    let mut lock_path = path.as_os_str().to_owned();
+    lock_path.push(".lock");
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(lock_path)?;
+    let metadata = lock.metadata()?;
+    if !metadata.is_file()
+        || metadata.uid() != unsafe { libc::geteuid() }
+        || metadata.nlink() != 1
+        || metadata.mode() & 0o077 != 0
+    {
+        return Err(std::io::Error::other(
+            "operator lock must be an owner-private regular file",
+        ));
+    }
+    Ok(lock)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn process_lock_file(path: &Path) -> std::io::Result<File> {
+    OpenOptions::new().read(true).write(true).open(path)
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Role {
@@ -263,10 +302,20 @@ impl Store {
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
-                let mode = fs::metadata(path)
-                    .map_err(|_| "cannot inspect operator database")?
-                    .permissions()
-                    .mode();
+                let metadata = if cfg!(target_os = "macos") {
+                    fs::symlink_metadata(path)
+                } else {
+                    fs::metadata(path)
+                }
+                .map_err(|_| "cannot inspect operator database")?;
+                #[cfg(target_os = "macos")]
+                {
+                    use std::os::unix::fs::MetadataExt;
+                    if !metadata.is_file() || metadata.nlink() != 1 {
+                        return Err("operator database must be a regular file without aliases");
+                    }
+                }
+                let mode = metadata.permissions().mode();
                 if mode & 0o077 != 0 {
                     return Err("operator database must be private (mode 0600)");
                 }
@@ -291,11 +340,7 @@ impl Store {
         }
         // Do not rely on SQLite's advisory transaction locks for process ownership:
         // the gateway owns its in-memory sessions and compiled rule cache exclusively.
-        let process_lock = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(path)
-            .map_err(|_| "cannot lock operator database")?;
+        let process_lock = process_lock_file(path).map_err(|_| "cannot lock operator database")?;
         process_lock
             .try_lock()
             .map_err(|_| "operator database is already in use")?;
@@ -1221,6 +1266,24 @@ mod tests {
             "operators-test-{}.sqlite",
             crate::random::<16>().unwrap()
         ))
+    }
+    #[test]
+    fn database_reopen_requires_the_previous_owner_to_exit() {
+        let path = path();
+        let owner = Store::open(&path).unwrap();
+        assert!(matches!(
+            Store::open(&path),
+            Err("operator database is already in use")
+        ));
+        drop(owner);
+        Store::open(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        #[cfg(target_os = "macos")]
+        {
+            let mut lock_path = path.into_os_string();
+            lock_path.push(".lock");
+            fs::remove_file(lock_path).unwrap();
+        }
     }
     #[test]
     fn sso_rotation_invalidates_existing_sessions_even_after_config_rollback() {
