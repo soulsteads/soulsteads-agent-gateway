@@ -7,6 +7,9 @@ mod audit;
 mod autofill;
 #[cfg(test)]
 mod autofill_tests;
+mod browser;
+mod browser_access;
+mod browser_read;
 mod connections;
 mod console;
 mod credentials;
@@ -91,6 +94,7 @@ struct App {
     approvals: Arc<Mutex<approval::Approvals>>,
     decision_settings: Arc<decision_settings::Settings>,
     enrollments: Arc<workload_enrollment::Enrollments>,
+    browser_access_gate: Arc<tokio::sync::RwLock<()>>,
     workload_tls: Arc<std::sync::OnceLock<Arc<agent_tls::Tls>>>,
     routes: Arc<Routes>,
     agents: Arc<Agents>,
@@ -199,6 +203,7 @@ impl App {
             budgets,
             decision_settings,
             enrollments: Default::default(),
+            browser_access_gate: Default::default(),
             workload_tls: Default::default(),
             accounts: None,
             autofill_gate: Default::default(),
@@ -224,6 +229,7 @@ impl App {
         let store = operators::Store::open(path)?;
         audit::initialize(&store)?;
         self.enrollments.load(&store, &self.agents)?;
+        browser_access::initialize(&store)?;
         autofill::initialize(&store, &self.routes)?;
         operations::initialize(&store)?;
         connections::initialize(&store)?;
@@ -604,6 +610,7 @@ async fn forward(
     let fp = workload_fingerprint(req.headers())?;
     let journal = req.extensions().get::<audit::Journal>().cloned();
     let identity = req.extensions().get::<agent_tls::Identity>().cloned();
+    let browser_read = req.extensions().get::<browser_read::Permit>().cloned();
     let caller = app.authorize_route(fp, route_name)?;
     if let Some(store) = &app.accounts
         && operations::held(store)?
@@ -619,7 +626,7 @@ async fn forward(
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
         app.mode_with_settings(&caller, route_name, &rules, &decision)
     };
-    if mode == policy::Mode::Deny {
+    if mode == policy::Mode::Deny || (browser_read.is_some() && mode != policy::Mode::Auto) {
         return Err(StatusCode::FORBIDDEN);
     }
     let approval_required = mode == policy::Mode::Approval;
@@ -898,6 +905,9 @@ async fn forward(
     };
     if let Some(managed) = &route.managed_credential {
         let check = || {
+            if let Some(permit) = &browser_read {
+                permit.require(app, identity.as_ref())?;
+            }
             if let Some(id) = &identity {
                 id.require(&caller)?;
             }
@@ -1003,6 +1013,9 @@ async fn forward(
         && route.provider_idempotency_key
     {
         outbound = outbound.header("Idempotency-Key", op.upstream_key(&agent));
+    }
+    if let Some(permit) = &browser_read {
+        permit.require(app, identity.as_ref())?;
     }
     let response = outbound.send().await.map_err(upstream_error);
     drop(admission);
@@ -1202,6 +1215,7 @@ fn routers(app: App) -> (Router, Router) {
             .merge(approval::routes())
             .merge(governance::routes())
             .merge(workload_enrollment::owner_routes())
+            .merge(browser_access::owner_routes())
             .merge(console::routes())
             .merge(connections::routes())
             .merge(operators::routes())
@@ -1259,7 +1273,20 @@ fn bootstrap_key(
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
-    tracing_subscriber::fmt().with_target(false).init();
+    use tracing_subscriber::{
+        Layer, filter::Targets, layer::SubscriberExt, util::SubscriberInitExt,
+    };
+    // The SDK can trace full MCP messages, including private page contents.
+    let filter = Targets::new()
+        .with_default(tracing::Level::INFO)
+        .with_target("rmcp", tracing_subscriber::filter::LevelFilter::OFF);
+    tracing_subscriber::registry()
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_target(false)
+                .with_filter(filter),
+        )
+        .init();
     let config_path = env::args_os()
         .nth(1)
         .ok_or("usage: soulsteads-agent-gateway <config.json>")?;
@@ -1319,7 +1346,18 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let approvals = app.approvals.clone();
     let connection_selection = app.connection_selection.clone();
     let tls = agent_tls::Tls::from_env(&app)?;
+    let browser = if tls.is_some() {
+        env::var_os("GATEWAY_BROWSER_CONFIG")
+            .map(|path| browser::BrowserConfig::load(std::path::Path::new(&path)))
+            .transpose()
+            .map_err(|_| "invalid browser configuration")?
+    } else {
+        None
+    };
     let workload = app.clone();
+    if browser.is_some() && app.accounts.is_none() {
+        return Err("browser access requires GATEWAY_OPERATOR_DB".into());
+    }
     #[cfg(unix)]
     let mut reload_signal = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())?;
     #[cfg(unix)]
@@ -1371,7 +1409,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     tokio::select! {
         result = axum::serve(admin_listener, admin.clone()) => result?,
         result = admin_socket::serve(socket_path, admin) => result?,
-        result = agent_tls::serve(agent_listener, agent, workload, tls) => result?,
+        result = agent_tls::serve(agent_listener, agent, workload, tls, browser) => result?,
         result = tokio::signal::ctrl_c() => result?,
         () = async move {
             let mut tick = tokio::time::interval(Duration::from_secs(15));

@@ -86,6 +86,9 @@ struct Secret {
 }
 
 impl Managed {
+    pub(crate) fn is_vault_form(&self) -> bool {
+        self.binding.is_some() && matches!(self.inject, Injection::LoginForm(_))
+    }
     pub(crate) fn needs_openbao(&self) -> bool {
         matches!(self.source, Source::OpenBao(_))
     }

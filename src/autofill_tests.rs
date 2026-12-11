@@ -147,6 +147,167 @@ async fn toggle(admin: &Router, owner: &str, name: &str, enabled: bool) -> Statu
     .await
     .status()
 }
+async fn signed_in_mcp(app: App, dir: &std::path::Path, admin: &Router, owner: &str, site: &Site) {
+    use rcgen::{
+        BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
+        KeyUsagePurpose,
+    };
+    let mut ca = CertificateParams::new(Vec::<String>::new()).unwrap();
+    ca.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+    ca.key_usages.push(KeyUsagePurpose::KeyCertSign);
+    let ca_key = KeyPair::generate().unwrap();
+    let client_ca = ca.self_signed(&ca_key).unwrap();
+    let issuer = Issuer::from_params(&ca, ca_key);
+    let mut leaf = CertificateParams::new(Vec::<String>::new()).unwrap();
+    leaf.extended_key_usages
+        .push(ExtendedKeyUsagePurpose::ClientAuth);
+    let key = KeyPair::generate().unwrap();
+    let leaf = leaf.signed_by(&key, &issuer).unwrap();
+    let server = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_owned()]).unwrap();
+    let pin = workload_enrollment::format_pin(&fingerprint(leaf.der().as_ref()));
+    std::fs::write(dir.join("mcp-server.pem"), server.cert.pem()).unwrap();
+    std::fs::write(dir.join("mcp-key.pem"), server.signing_key.serialize_pem()).unwrap();
+    std::fs::write(dir.join("mcp-ca.pem"), client_ca.pem()).unwrap();
+    let tls_file = dir.join("mcp-tls.json");
+    std::fs::write(
+        &tls_file,
+        json!({"chain":dir.join("mcp-server.pem"),"private_key":dir.join("mcp-key.pem"),
+        "client_ca":dir.join("mcp-ca.pem"),"workloads":{(&pin):"worker"}})
+        .to_string(),
+    )
+    .unwrap();
+    let tls = agent_tls::Tls::from_path(&app, tls_file).unwrap();
+    let browser_file = dir.join("browser.json");
+    std::fs::write(
+        &browser_file,
+        json!({"workloads":{"worker":{
+            "site_id":"fixture","signed_in_read":"form"
+        }}})
+        .to_string(),
+    )
+    .unwrap();
+    let browser = browser::BrowserConfig::load(&browser_file)
+        .expect("signed-in browser policy must parse without an interactive worker");
+    let (_, agent) = routers(app.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("https://{}", listener.local_addr().unwrap());
+    let task = tokio::spawn(agent_tls::serve(
+        listener,
+        agent,
+        app,
+        Some(tls),
+        Some(browser),
+    ));
+    let pem = format!("{}{}", leaf.pem(), key.serialize_pem());
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(8))
+        .add_root_certificate(reqwest::Certificate::from_pem(server.cert.pem().as_bytes()).unwrap())
+        .identity(reqwest::Identity::from_pem(pem.as_bytes()).unwrap())
+        .build()
+        .unwrap();
+    let send = |method, params: Value| {
+        client
+            .post(format!("{origin}/v1/browser/mcp"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::ACCEPT, "application/json, text/event-stream")
+            .body(json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}).to_string())
+    };
+    let read = || {
+        send(
+            "tools/call",
+            json!({"name":"signed_in_read","arguments":{}}),
+        )
+    };
+    let rpc = |wire: &str| -> Value {
+        let line = wire
+            .lines()
+            .find_map(|line| line.strip_prefix("data: "))
+            .unwrap();
+        serde_json::from_str(line).unwrap()
+    };
+    let resolutions = site.resolutions.load(Ordering::Relaxed);
+    let reads = site.reads.load(Ordering::Relaxed);
+    let posts = site.posts.load(Ordering::Relaxed);
+    assert_eq!(read().send().await.unwrap().status(), 401);
+    let pending = client
+        .post(format!("{origin}/v1/browser/access"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(r#"{"site_id":"fixture"}"#)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(pending.status(), 201);
+    let pending: Value = serde_json::from_str(&pending.text().await.unwrap()).unwrap();
+    let approve = api(
+        admin,
+        "POST",
+        &format!("/v1/browser/access/{pin}"),
+        Some(owner),
+        Some(json!({"decision":"approve","revision":pending["revision"]})),
+    )
+    .await;
+    assert_eq!(approve.status(), 200);
+    let catalog = send("tools/list", json!({}))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    let catalog = rpc(&catalog);
+    let names: Vec<_> = catalog["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["signed_in_read"]);
+    let disabled = rpc(&read().send().await.unwrap().text().await.unwrap());
+    assert!(disabled.get("error").is_some());
+    assert_eq!(site.resolutions.load(Ordering::Relaxed), resolutions);
+    assert_eq!(toggle(admin, owner, "form", true).await, 204);
+    let forged = send(
+        "tools/call",
+        json!({"name":"signed_in_read","arguments":{"url":"https://example.test/"}}),
+    );
+    let generic = send(
+        "tools/call",
+        json!({"name":"open","arguments":{"site_id":"fixture"}}),
+    );
+    for request in [forged, generic] {
+        let result = rpc(&request.send().await.unwrap().text().await.unwrap());
+        assert!(result.get("error").is_some() || result["result"]["isError"] == true);
+    }
+    assert_eq!(site.resolutions.load(Ordering::Relaxed), resolutions);
+    let wire = read().send().await.unwrap().text().await.unwrap();
+    let result = rpc(&wire);
+    assert_eq!(
+        result["result"]["content"][0]["text"],
+        r#"{"ok":true}"#,
+        "MCP error code: {}; custodian calls: {}; form posts: {}; reads: {}",
+        result["error"]["code"],
+        site.resolutions.load(Ordering::Relaxed) - resolutions,
+        site.posts.load(Ordering::Relaxed) - posts,
+        site.reads.load(Ordering::Relaxed) - reads,
+    );
+    for value in [USER, PASSWORD, "fixture-csrf-value", "signed-in"] {
+        assert!(!wire.contains(value));
+    }
+    assert_eq!(site.resolutions.load(Ordering::Relaxed), resolutions + 1);
+    assert_eq!(site.posts.load(Ordering::Relaxed), posts + 1);
+    assert_eq!(site.reads.load(Ordering::Relaxed), reads + 1);
+    assert_eq!(toggle(admin, owner, "form", false).await, 204);
+    assert!(
+        rpc(&read().send().await.unwrap().text().await.unwrap())
+            .get("error")
+            .is_some()
+    );
+    assert_eq!(site.resolutions.load(Ordering::Relaxed), resolutions + 1);
+    task.abort();
+    let _ = task.await;
+}
+
 #[tokio::test]
 async fn vault_autofill_requires_enrollment_and_keeps_all_login_material_upstream() {
     let dir = TempDir::new();
@@ -187,7 +348,7 @@ async fn vault_autofill_requires_enrollment_and_keeps_all_login_material_upstrea
         .add_root_certificate(reqwest::Certificate::from_pem(ca.as_bytes()).unwrap())
         .build()
         .unwrap();
-    let (admin, agent) = routers(app);
+    let (admin, agent) = routers(app.clone());
     let owner = owner_setup(&admin).await;
     let keys = api(
         &admin,
@@ -225,6 +386,7 @@ async fn vault_autofill_requires_enrollment_and_keeps_all_login_material_upstrea
                 503
             );
             assert_eq!(site.reads.load(Ordering::Relaxed), 1);
+            site.cookie_wrong_path.store(false, Ordering::Relaxed);
         }
         assert_eq!(toggle(&admin, &owner, name, false).await, 204);
         assert_eq!(
@@ -232,6 +394,7 @@ async fn vault_autofill_requires_enrollment_and_keeps_all_login_material_upstrea
             403
         );
     }
+    signed_in_mcp(app, &dir.0, &admin, &owner, &site).await;
     let audit = body(api(&admin, "GET", "/v1/audit?limit=500", Some(&owner), None).await)
         .await
         .to_string();
