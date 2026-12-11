@@ -368,9 +368,21 @@ function showSection(id, focus = false) {
 
 for (const link of links) link.addEventListener('click', event => {
   event.preventDefault();
-  if (location.hash !== link.hash) history.pushState(null, '', link.hash);
+  if (location.hash !== link.hash) {
+    // Give the already visible pane its canonical URL without adding a Back step.
+    if (link.getAttribute('aria-current') === 'location') history.replaceState(null, '', link.hash);
+    else history.pushState(null, '', link.hash);
+  }
   notice('');
   showSection(link.dataset.section, true);
+});
+
+document.querySelector('.skip').addEventListener('click', event => {
+  // Move focus without replacing the active section's fragment or history entry.
+  event.preventDefault();
+  const main = $('main');
+  main.focus({preventScroll: true});
+  main.scrollIntoView();
 });
 
 window.addEventListener('popstate', () => {
