@@ -1,0 +1,48 @@
+name: Native package candidate
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-package-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native-package:
+    name: Native archive and installed CLI smoke (${{ matrix.platform }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x86_64
+            runner: ubuntu-24.04
+          - platform: macos-arm64
+            runner: macos-15
+    env:
+      CARGO_TERM_COLOR: always
+      RUSTUP_TOOLCHAIN: '1.98.1'
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Install Rust toolchain
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - name: Build locked native executable
+        run: cargo build --locked --release
+      - name: Package and smoke extracted executable
+        env:
+          EXPECTED_PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          output="$(mktemp -d "$RUNNER_TEMP/gateway-package.XXXXXXXX")"
+          bash scripts/native-package.sh target/release/soulsteads-agent-gateway "$output"
+          cd "$output"
+          shasum -a 256 -c "soulsteads-agent-gateway-$EXPECTED_PLATFORM.tar.gz.sha256"
+          printf 'Candidate retained only on this runner: %s\n' "$output"

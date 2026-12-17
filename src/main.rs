@@ -1273,6 +1273,10 @@ fn bootstrap_key(
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
+    if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--version")) {
+        println!("soulsteads-agent-gateway {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
     use tracing_subscriber::{
         Layer, filter::Targets, layer::SubscriberExt, util::SubscriberInitExt,
     };

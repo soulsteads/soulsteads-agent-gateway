@@ -43,6 +43,12 @@ Open the console URL printed by the installer, create your owner account, and us
 
 On macOS, use the [per-user launchd setup](docs/service.md#macos-launchagent).
 
+### Native package candidate status
+
+A PR/manual build-only workflow qualifies native Linux x86-64 and macOS arm64 archives by building with the locked Rust dependencies, checking the archive inventory and checksums, and running the extracted CLI under a disposable home. It does not upload or publish artifacts, install a service, or alter the signed container release path. The candidate archive includes the project `LICENSE` and `NOTICE`; third-party binary redistribution notices have not been independently cleared. **Native archives are not approved for public redistribution, and release remains held pending that notice review.**
+
+To build and smoke a local native candidate, run `cargo build --locked --release` followed by `bash scripts/native-package.sh target/release/soulsteads-agent-gateway /path/to/output`. This is qualification only, not a release installer.
+
 To verify **network isolation**, run the disposable Docker Compose smoke test. It performs a live GitHub read through the gateway and checks that the isolated workload cannot reach GitHub directly.
 
 ```sh
