@@ -1,5 +1,7 @@
 # Private fixed-site browser worker
 
+**[Agent Gateway](../README.md)**  /  [All guides](../docs/guide.md)
+
 This opt-in Node.js/Playwright worker exposes a small HTTP control protocol on an operator-owned Unix-domain socket. It has one ephemeral Chromium context and accepts only a fixed HTTPS start URL chosen by the operator. Agents cannot submit URLs, selectors, scripts, credentials, or arbitrary browser commands.
 
 ## Run

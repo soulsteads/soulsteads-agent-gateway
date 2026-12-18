@@ -1,5 +1,7 @@
 # Manage users and request rules
 
+**[Agent Gateway](../README.md)**  /  [All guides](guide.md)
+
 ## Initial setup
 
 Run the gateway with an explicit operator database in a private, persistent directory. For a local test as your current user:

@@ -1,5 +1,7 @@
 # Gateway configuration and API reference
 
+**[Agent Gateway](../README.md)**  /  [All guides](guide.md)
+
 Soulsteads gives an isolated agent short-lived access to named API operations. The gateway holds provider credentials, checks the workload identity and scope, and applies operator approval, deterministic contracts and optional local review before dispatch.
 
 An operator defines each operation as a name, an HTTP method, a fixed HTTPS URL, and optionally an environment variable containing an upstream bearer token. The agent calls `GET /v1/proxy/rust-repo` (or another permitted operation) using its gateway key. The gateway does not accept an agent-supplied host, port, path suffix, query string, or `CONNECT` tunnel. **Use the gateway as an API base URL, not as `curl -x` or `HTTPS_PROXY`.**

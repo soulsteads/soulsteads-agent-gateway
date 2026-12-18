@@ -1,5 +1,9 @@
 # Soulsteads Agent Gateway
 
+![Agent Gateway — Decide what gets through.](assets/masthead.svg)
+
+**[Quick start](#try-it) · [Deployment](docs/containers.md) · [Operator guide](docs/operator-console.md) · [Qualification results](docs/qualification.md) · [All guides](docs/guide.md)**
+
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
 [![GitHub Actions checks](https://github.com/soulsteads/soulsteads-agent-gateway/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/soulsteads/soulsteads-agent-gateway/actions/workflows/ci.yml)
 
@@ -10,8 +14,6 @@
 For example, a release agent can check a build automatically and request a production promotion that needs two approvers. It cannot open an arbitrary URL, contact the build service directly, or take the vendor credential to another machine.
 
 Use **Gateway** when an agent needs controlled access to an outside service, such as checking a build. Use [Model Router](https://github.com/soulsteads/soulsteads-model-router) when an application needs one endpoint for the model servers you already run. Gateway is not a model server or a general-purpose web proxy.
-
-[Quick start](#try-it) · [Deployment](docs/containers.md) · [Operator guide](docs/operator-console.md) · [Qualification results](docs/qualification.md)
 
 ![Policy dashboard showing workload access decisions, gateway protection coverage, and a filterable rule explorer](docs/screenshots/operator-console.png)
 

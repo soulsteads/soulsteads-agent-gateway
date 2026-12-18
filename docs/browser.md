@@ -1,5 +1,7 @@
 # Gateway Browser preview
 
+**[Agent Gateway](../README.md)**  /  [All guides](guide.md)
+
 Gateway Browser runs a separate, temporary Chromium browser for each configured workload. A workload uses MCP tools to open an operator-selected site, read its visible text, interact with page elements by opaque reference, and close the browser. It does not get a Chromium debugging endpoint, direct worker access, or arbitrary URL or JavaScript tools.
 
 ## What is supported

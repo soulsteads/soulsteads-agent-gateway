@@ -1,6 +1,6 @@
 :root {
   color-scheme: light;
-  font: 15px/1.5 Geist, Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font: 15px/1.5 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --background: #f3f5f7;
   --paper: #fff;
   --ink: #152333;
@@ -51,9 +51,9 @@ button, input, select, textarea { font: inherit; }
 .brand-mark {
   display: grid;
   place-items: center;
-  background: #23453f;
-  color: #a6f0d7;
-  border: 1px solid #4d786f;
+  background: #132131;
+  color: #74e6dd;
+  border: 1px solid #384e62;
   border-radius: .63rem;
   inline-size: 2.48rem;
   block-size: 2.48rem;
@@ -62,7 +62,6 @@ button, input, select, textarea { font: inherit; }
 .brand-mark .icon { inline-size: 1.44rem; block-size: 1.44rem; }
 .brand-name { display: flex; flex-direction: column; gap: .08rem; line-height: 1.2; }
 .brand-name strong { color: #fff; font-size: 1.04rem; letter-spacing: -.021em; }
-.brand-name > span { color: #b4c6d9; font-size: .76rem; }
 .nav-toggle { display: none; }
 .rail { display: grid; gap: 1.02rem; padding-block-start: 1.02rem; }
 .nav-group { min-width: 0; display: grid; gap: .18rem; }
@@ -91,7 +90,7 @@ button, input, select, textarea { font: inherit; }
 }
 .rail a .icon { color: #abc0d5; }
 .rail a:hover { background: #223448; }
-.rail a[aria-current] { color: #ecfff9; border-color: #446e69; background: #244740; }
+.rail a[aria-current] { box-shadow: inset 3px 0 #8ad8be; color: #ecfff9; border-color: #446e69; background: #244740; }
 .rail a[aria-current] .icon { color: #a6f0d7; }
 .sidebar :focus-visible { outline-color: #aee6ff; }
 
@@ -154,7 +153,7 @@ p { margin: .42rem 0 .9rem; color: var(--muted); overflow-wrap: anywhere; }
 .auth-intro { margin-bottom: 1.25rem; }
 .auth-intro h2 { font-size: clamp(1.95rem, 4vw, 2.5rem); letter-spacing: -.04em; }
 .signed-out #main { padding-top: clamp(2rem, 6vw, 5rem); max-width: 42rem; }
-.sign-in { max-width: 37rem; padding: clamp(1.15rem, 3vw, 2rem); }
+.sign-in { border-top: 3px solid var(--brand); max-width: 37rem; padding: clamp(1.15rem, 3vw, 2rem); }
 .sign-in h2 { margin-bottom: .7rem; }
 .auth-guide { padding: .7rem .85rem; border: 1px solid var(--line); background: #f5f8fb; border-radius: .55rem; font-size: .89rem; }
 .auth-guide summary { margin: 0; }
@@ -352,7 +351,6 @@ summary { cursor: pointer; color: var(--brand-strong); font-weight: 660; padding
   .brand-mark { width: 2.18rem; height: 2.18rem; }
   .brand-mark .icon { width: 1.24rem; height: 1.24rem; }
   .brand-name strong { font-size: .94rem; }
-  .brand-name > span { font-size: .72rem; }
   .nav-toggle { display: inline-flex; max-width: min(50%, 14rem); min-width: 0; border-color: #607487; background: #213548; color: white; overflow-wrap: anywhere; }
   .nav-toggle.secondary { background: #213548; color: white; border-color: #607487; }
   .nav-toggle.secondary:not(:disabled):hover { background: #314b62; }
@@ -378,4 +376,30 @@ summary { cursor: pointer; color: var(--brand-strong); font-weight: 660; padding
   .top-inner { display: block; }
   #session-controls { margin-top: .4rem; justify-content: flex-start; gap: .45rem; }
   #identity { order: -1; flex-basis: 100%; border: 0; padding: 0; }
+}
+
+/* Authorization returns outside the console rail. */
+main.wrap:has(#callback-status) {
+  max-width: 34rem;
+  margin-block: clamp(2rem, 12vh, 8rem);
+  padding: clamp(1.25rem, 4vw, 2rem);
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-top: 3px solid var(--brand);
+  border-radius: .9rem;
+  box-shadow: 0 .5rem 1.5rem rgb(19 33 49 / 7%);
+  overflow-wrap: anywhere;
+}
+#callback-status { color: var(--muted); }
+.rail a { min-height: 2.75rem; }
+@media (pointer: coarse) { button, select, input:not([type=checkbox], [type=radio]) { min-height: 44px; } }
+
+.brand-name .suite-label {
+  display: block;
+  color: #a6f0d7;
+  font-size: max(11px, .7rem);
+  font-weight: 700;
+  line-height: 1.35;
+  letter-spacing: .12em;
+  text-transform: uppercase;
 }

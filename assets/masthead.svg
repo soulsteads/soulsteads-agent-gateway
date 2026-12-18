@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="164" viewBox="0 0 960 164" role="img" aria-labelledby="title">
+  <title id="title">Agent Gateway — Decide what gets through.</title>
+  <rect width="960" height="164" rx="20" fill="#132131"/>
+  <g fill="none" stroke="#a6f0d7" opacity=".18">
+    <circle cx="843" cy="82" r="72"/><circle cx="843" cy="82" r="98"/><circle cx="843" cy="82" r="125"/>
+  </g>
+  <g font-family="system-ui, sans-serif">
+    <text x="42" y="57" fill="#a6f0d7" font-size="21" letter-spacing="2" font-weight="650">SOULSTEADS   /   AGENT GATEWAY</text>
+    <text x="39" y="116" fill="white" font-size="42" font-weight="700" letter-spacing="-1">Decide what gets through.</text>
+  </g>
+  <g transform="translate(787 26) scale(3.5)">
+  <rect x=".5" y=".5" width="31" height="31" rx="8" fill="#132131" stroke="#74e6dd"/>
+  <g transform="translate(4 4)" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M4 21V10A8 8 0 0 1 20 10V21" stroke="#74e6dd"/>
+    <path d="M8 14H16M12.5 10.5 16 14 12.5 17.5" stroke="#ffffff"/>
+  </g>
+  </g>
+</svg>

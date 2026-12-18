@@ -1,5 +1,7 @@
 # Install a Gateway service
 
+**[Agent Gateway](../README.md)**  /  [All guides](guide.md)
+
 ## macOS LaunchAgent
 
 From a source checkout, build and install the binary at a stable path, then

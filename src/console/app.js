@@ -41,7 +41,7 @@ async function api(context, path, options = {}) {
 }
 
 const icons = {
-  brand: ['M12 2.5 21 7.7v8.6l-9 5.2-9-5.2V7.7z', 'm3 7.7 9 5.2 9-5.2', 'M12 13v8.5M7.5 5.1l9 5.2'],
+  brand: ['M4 21V10A8 8 0 0 1 20 10V21M8 14H16M12.5 10.5 16 14 12.5 17.5'],
   layout: ['M4 4h16v16H4z', 'M4 10h16M10 10v10'],
   routes: ['M7 5h10m-10 7h10m-10 7h10', 'M3.5 5h.01M3.5 12h.01M3.5 19h.01', 'M20 4v2m0 5v2m0 5v2'],
   stamp: ['M8 14h8l1-4a5 5 0 0 0-10 0z', 'M5 14h14v4H5zM5 21h14'],

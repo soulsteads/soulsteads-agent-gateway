@@ -1,5 +1,7 @@
 # Provider credential custody
 
+**[Agent Gateway](../README.md)**  /  [All guides](guide.md)
+
 Use a dedicated OpenBao KV v2 mount for gateway credentials. The gateway service token needs read access to the exact configured KV data paths. Provision the records with an operator credential that can write to those paths. Keep the service token, OpenBao configuration, and enrollment records on the gateway side of the workload boundary. The operator accepts the authority and its access policy before provisioning real accounts.
 
 The gateway reads managed records over verified HTTPS with redirects and environment proxies disabled. An optional `ca_pem_file` pins trust to a private CA. A missing, expired, malformed, or inaccessible record fails closed. Choose response contracts that enumerate safe values independent of credentials. Provider headers such as `Set-Cookie` are discarded. The generated agent client includes the permitted route names and methods.

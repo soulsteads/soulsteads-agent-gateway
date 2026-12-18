@@ -1,5 +1,7 @@
 # Policy plugins
 
+**[Agent Gateway](../README.md)**  /  [All guides](guide.md)
+
 An operator can attach a local service to a route's request or response review. Plugins run in their own processes. The gateway connects to a configured Unix socket and checks a versioned verdict. This supports deployment freezes, organization-specific rules and local decision services without rebuilding the gateway.
 
 ```json

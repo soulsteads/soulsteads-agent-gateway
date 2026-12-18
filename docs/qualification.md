@@ -1,5 +1,7 @@
 # MVP qualification
 
+**[Agent Gateway](../README.md)**  /  [All guides](guide.md)
+
 ## GitHub Actions checks
 
 The [CI workflow](../.github/workflows/ci.yml) runs on pull requests targeting `main`, on pushes to `main`, and on manual dispatch. It has two checks:

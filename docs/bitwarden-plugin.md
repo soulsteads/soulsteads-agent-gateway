@@ -1,5 +1,7 @@
 # Bitwarden credential plugin
 
+**[Agent Gateway](../README.md)**  /  [All guides](guide.md)
+
 The gateway can retrieve a bound credential from Bitwarden or a Bitwarden CLI-compatible Vaultwarden server over a private Unix socket. The plugin runs under a dedicated service identity with access to an organization collection that contains only the items intended for the gateway. The gateway receives the selected field for dispatch, and the workload receives the route's contracted response.
 
 ## Set up the vault and service

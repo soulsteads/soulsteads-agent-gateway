@@ -1,5 +1,7 @@
 # Run the gateway in Docker or Podman
 
+**[Agent Gateway](../README.md)**  /  [All guides](guide.md)
+
 The same [Dockerfile](../Dockerfile) builds on both engines. It compiles the locked Rust dependencies, then copies the binary into a Debian runtime image. The gateway runs as UID/GID `65534:65534`. The bundled configuration is a read-only GitHub demo, not a production policy.
 
 ## Build and test

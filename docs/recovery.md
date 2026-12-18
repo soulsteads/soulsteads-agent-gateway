@@ -1,5 +1,7 @@
 # Back up and restore a trust group
 
+**[Agent Gateway](../README.md)**  /  [All guides](guide.md)
+
 Each gateway owns one private operator database. Use separate database paths, trust roots, workload bridges, administration ingress, and credential custody permissions for separate trust groups. Back up and restore each group independently. The backup covers SQLite accounts, policy and decision revisions, active suspension state, local audit entries, mutation receipts, and provider connection references. Preserve the matching versioned gateway configuration and separately back up each credential authority and remote audit receiver according to their procedures.
 
 ## Encrypt a snapshot
