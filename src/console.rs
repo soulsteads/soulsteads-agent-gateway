@@ -7,7 +7,7 @@ use axum::{
     routing::get,
 };
 use serde::Serialize;
-use std::time::Instant;
+use std::{collections::HashMap, time::Instant};
 
 #[derive(Serialize)]
 struct RouteSummary<'a> {
@@ -35,6 +35,8 @@ struct AgentSummary<'a> {
     modes: std::collections::BTreeMap<&'a str, super::policy::Mode>,
     reviewed_routes: Vec<&'a str>,
     suspended: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    has_key_capacity: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -144,6 +146,7 @@ async fn inventory(State(app): State<App>, headers: HeaderMap) -> Response {
                     modes,
                     reviewed_routes,
                     suspended: false,
+                    has_key_capacity: None,
                 }
             })
             .collect();
@@ -196,6 +199,20 @@ async fn inventory(State(app): State<App>, headers: HeaderMap) -> Response {
                 })
             })
             .collect::<Result<_, StatusCode>>()?;
+        if show_operations {
+            // Admission counts every unexpired key, even when it cannot be used.
+            let mut counts = HashMap::new();
+            for key in &keys {
+                *counts.entry(key.agent).or_insert(0) += 1;
+            }
+            for agent in &mut agents {
+                let count = counts.get(agent.name).copied().unwrap_or(0);
+                agent.has_key_capacity = Some(
+                    app.check_key_capacity(agent.name, count, keys.len())
+                        .is_ok(),
+                );
+            }
+        }
         keys.sort_unstable_by(|a, b| a.id.cmp(b.id));
         let approvals = if show_operations {
             approvals_lock.summaries(now, (policy_revision, decision.revision()))

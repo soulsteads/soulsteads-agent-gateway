@@ -270,6 +270,21 @@ impl App {
         self.authorize_role(headers, operators::Role::Viewer)
     }
 
+    fn check_key_capacity(
+        &self,
+        agent: &str,
+        agent_keys: usize,
+        total_keys: usize,
+    ) -> Result<(), StatusCode> {
+        if agent_keys >= self.budgets[agent].max_keys() {
+            return Err(StatusCode::TOO_MANY_REQUESTS);
+        }
+        if total_keys >= MAX_KEYS {
+            return Err(StatusCode::SERVICE_UNAVAILABLE);
+        }
+        Ok(())
+    }
+
     fn require_workload_active(&self, agent: &str) -> Result<(), StatusCode> {
         if let Some(store) = &self.accounts {
             let db = store.connection()?;
@@ -529,17 +544,13 @@ fn mint_grant(
     }
     let now = Instant::now();
     keys.retain(|_, grant| grant.expires > now);
-    if keys
-        .values()
-        .filter(|grant| grant.agent == issue.agent)
-        .count()
-        >= app.budgets[&issue.agent].max_keys()
-    {
-        return Err(StatusCode::TOO_MANY_REQUESTS);
-    }
-    if keys.len() >= MAX_KEYS {
-        return Err(StatusCode::SERVICE_UNAVAILABLE);
-    }
+    app.check_key_capacity(
+        &issue.agent,
+        keys.values()
+            .filter(|grant| grant.agent == issue.agent)
+            .count(),
+        keys.len(),
+    )?;
     if keys.contains_key(&fingerprint) || keys.values().any(|g| g.id == id) {
         return Err(StatusCode::INTERNAL_SERVER_ERROR);
     }

@@ -131,6 +131,31 @@ function dashboardDetails(agent,route,mode) {
   if (route.request_plugins.length || route.response_plugins.length) field('Plugins',[...new Set([...route.request_plugins,...route.response_plugins])].join(', '));
   return dl;
 }
+function dashboardWorkloadSetup(inventory) {
+  if (!['owner', 'operator'].includes(session?.role)) return null;
+  const destinations = permittedDestinations(inventory.routes);
+  const allowedRoutes = new Map(inventory.agents.map(agent => [agent.name, issuableWorkloadRoutes(agent, destinations)]));
+  const hasUsableKey = inventory.keys.some(key => !key.suspended &&
+    key.routes.some(route => allowedRoutes.get(key.agent)?.includes(route)));
+  if (hasUsableKey) return null;
+  const eligible = inventory.agents.filter(agent => agent.has_key_capacity === true && allowedRoutes.get(agent.name).length)
+    .map(agent => agent.name);
+  if (!eligible.length) return null;
+
+  const setup = dashboardNode('section', 'db-get-started');
+  const intro = dashboardNode('div');
+  intro.append(dashboardNode('h3', '', 'Connect a workload'),
+    dashboardNode('p', '', 'Review allowed operations and issue a scoped workload key.'));
+  setup.append(intro, button('Review workload access', () => {
+    const picker = $('agent');
+    if (!eligible.includes(picker.value)) {
+      picker.value = eligible[0];
+      renderScopes();
+    }
+    dashboardNavigate('keys');
+  }));
+  return setup;
+}
 function renderDashboard(inventory) {
   const root=$('dashboard-content');
   const agents=inventory.agents, routes=inventory.routes;
@@ -229,12 +254,7 @@ function renderDashboard(inventory) {
       more.addEventListener('click',()=>{dashboardLimit+=8;dashboardRedraw('#db-agent');});explorer.append(more);
     }
   } else explorer.append(dashboardNode('p','db-empty',agents.length?'No assigned operations match this decision.':'Configure a workload with at least one named operation to see its rules.'));
-  const content=[header,metrics,panels,explorer];
-  if(session?.role==='owner'&&!inventory.keys.length&&agents.length) {
-    const setup=dashboardNode('details','db-get-started');
-    setup.append(dashboardNode('summary','','Connect a workload'));
-    const message=dashboardNode('p','','Review its operations, then approve its enrollment or issue a scoped gateway key. Use the restricted network deployment to enforce internet isolation.');
-    setup.append(message,dashboardLink('Review workload access','keys'));content.push(setup);
-  }
-  root.replaceChildren(...content);
+  const setup = dashboardWorkloadSetup(inventory);
+  const content = setup ? [header, setup] : [header];
+  root.replaceChildren(...content, metrics, panels, explorer);
 }

@@ -176,6 +176,74 @@ async fn typed_issue_adapter_checks_parameters_identity_and_both_contracts() {
 }
 
 #[tokio::test]
+async fn console_key_capacity_matches_global_admission_and_ignores_expired_grants() {
+    let app = configured(json!({
+        "agents":{"holder":["check"],"reader":["check"]},
+        "agent_limits":{"holder":{"max_keys":MAX_KEYS}},
+        "routes":{"check":{"method":"GET","url":"https://example.com/check"}}
+    }));
+    let expires = Instant::now() + Duration::from_secs(60);
+    {
+        let mut keys = app.keys.lock().unwrap();
+        for index in 0..MAX_KEYS {
+            let mut fingerprint = [0; 32];
+            fingerprint[..size_of::<usize>()].copy_from_slice(&index.to_le_bytes());
+            keys.insert(
+                fingerprint,
+                Grant {
+                    id: format!("fixture-{index}"),
+                    agent: "holder".into(),
+                    issuer: None,
+                    workload_leaf: None,
+                    routes: HashSet::from(["check".into()]),
+                    expires,
+                },
+            );
+        }
+    }
+    let (admin, _) = routers(app.clone());
+    async fn inventory(admin: &Router) -> Value {
+        let response = request(admin, "GET", "/v1/console/inventory", Some(ADMIN), None).await;
+        assert_eq!(response.status(), 200);
+        serde_json::from_slice(&to_bytes(response.into_body(), 1024 * 1024).await.unwrap()).unwrap()
+    }
+    let payload = r#"{"agent":"reader","routes":["check"],"ttl_seconds":60}"#;
+    assert_eq!(
+        request(&admin, "POST", "/v1/keys", Some(ADMIN), Some(payload))
+            .await
+            .status(),
+        503
+    );
+    let full = inventory(&admin).await;
+    assert_eq!(full["keys"].as_array().unwrap().len(), MAX_KEYS);
+    assert_eq!(full["agents"][1]["name"], "reader");
+    assert_eq!(full["agents"][1]["has_key_capacity"], false);
+
+    app.keys.lock().unwrap().get_mut(&[0; 32]).unwrap().expires = Instant::now();
+    let available = inventory(&admin).await;
+    assert_eq!(available["agents"][1]["has_key_capacity"], true);
+    assert_eq!(available["keys"].as_array().unwrap().len(), MAX_KEYS - 1);
+    assert_eq!(
+        app.keys.lock().unwrap().len(),
+        MAX_KEYS,
+        "inventory is read-only"
+    );
+    let issued = request(&admin, "POST", "/v1/keys", Some(ADMIN), Some(payload)).await;
+    assert_eq!(issued.status(), 201);
+    let issued: Value =
+        serde_json::from_slice(&to_bytes(issued.into_body(), 2048).await.unwrap()).unwrap();
+    let refilled = inventory(&admin).await;
+    assert_eq!(refilled["agents"][1]["has_key_capacity"], false);
+    assert!(
+        refilled["keys"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|key| key["id"] == issued["id"] && key["agent"] == "reader")
+    );
+}
+
+#[tokio::test]
 async fn budgets_isolate_agents_and_keys_and_audit_survives_restart() {
     let dir = std::env::temp_dir().join(format!("gateway-audit-{}", random::<12>().unwrap()));
     std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();

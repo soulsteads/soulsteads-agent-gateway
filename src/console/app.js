@@ -128,10 +128,19 @@ function row(title, detail, action) {
   return item;
 }
 
+function permittedDestinations(routes) {
+  return new Set(routes.filter(route => route.domain_allowed).map(route => route.name));
+}
+
+function issuableWorkloadRoutes(agent, destinations) {
+  return !agent || agent.suspended ? [] : agent.routes.filter(route => destinations.has(route));
+}
+
 function renderScopes(keep = []) {
   const agent = data.agents.find(item => item.name === $('agent').value);
+  const routes = issuableWorkloadRoutes(agent, permittedDestinations(data.routes));
   $('scopes').replaceChildren();
-  for (const route of agent?.routes ?? []) {
+  for (const route of routes) {
     const label = document.createElement('label');
     const input = document.createElement('input');
     input.type = 'checkbox';
@@ -141,7 +150,7 @@ function renderScopes(keep = []) {
     label.append(input, ` ${route} · ${mode}`);
     $('scopes').append(label);
   }
-  $('issue-button').disabled = !!agent?.suspended || !agent?.routes.length;
+  $('issue-button').disabled = !routes.length;
 }
 
 function render(inventory) {
