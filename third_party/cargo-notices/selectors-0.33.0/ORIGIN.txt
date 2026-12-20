@@ -1,0 +1,5 @@
+The exact upstream Cargo VCS revision has MPL-2.0 notices in the source.
+NOTICE preserves the header from the packaged lib.rs.
+https://github.com/servo/stylo/blob/f319793c6989dba83994fbd10d560b21ad4a0c85/selectors/lib.rs
+Upstream lib.rs Git blob: e60fe5be257f03091569b56a149e7c95ab186bfb
+Canonical MPL text: https://www.mozilla.org/MPL/2.0/index.txt

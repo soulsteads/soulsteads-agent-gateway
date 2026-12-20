@@ -45,11 +45,28 @@ Open the console URL printed by the installer, create your owner account, and us
 
 On macOS, use the [per-user launchd setup](docs/service.md#macos-launchagent).
 
-### Native package candidate status
+### Native packages
 
-A PR/manual build-only workflow qualifies native Linux x86-64 and macOS arm64 archives by building with the locked Rust dependencies, checking the archive inventory and checksums, and running the extracted CLI under a disposable home. It does not upload or publish artifacts, install a service, or alter the signed container release path. The candidate archive includes the project `LICENSE` and `NOTICE`; third-party binary redistribution notices have not been independently cleared. **Native archives are not approved for public redistribution, and release remains held pending that notice review.**
+The native workflow qualifies Linux x86-64 and ARM64 and macOS Intel and
+Apple silicon. It runs on pull requests and can be dispatched manually against
+an exact main commit. Each runner checks the extracted executable. Linux
+runners also install and run their respective Debian package. The collector
+verifies checksums, architecture, notices, and the common source provenance
+before retaining the aggregate in GitHub Actions.
 
-To build and smoke a local native candidate, run `cargo build --locked --release` followed by `bash scripts/native-package.sh target/release/soulsteads-agent-gateway /path/to/output`. This is qualification only, not a release installer.
+Use the [native release and install guide](docs/native-releases.md) to choose
+an archive, check the Linux runtime requirements, and install the CLI. The
+native payload contains the project's license, notices, locked dependency
+licenses and corresponding MPL source locations. Hosted artifacts are
+qualification evidence. Public availability is recorded on the repository's
+GitHub Releases page after separate release staging.
+
+Build and smoke a local candidate on the target operating system and architecture.
+
+```sh
+cargo build --locked --release
+bash scripts/native-package.sh target/release/soulsteads-agent-gateway /path/to/output
+```
 
 To verify **network isolation**, run the disposable Docker Compose smoke test. It performs a live GitHub read through the gateway and checks that the isolated workload cannot reach GitHub directly.
 

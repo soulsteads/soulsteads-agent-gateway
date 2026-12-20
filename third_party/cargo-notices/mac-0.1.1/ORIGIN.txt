@@ -1,0 +1,6 @@
+The exact upstream 0.1.1 README declares MIT/Apache-2.0 and names Jonathan Reem
+as primary author. The registry crate contains the same declaration and has no
+standalone license file. Apache-2.0 is the selected license for this copy.
+https://github.com/reem/rust-mac/blob/66afc663b68a65633ea165c742b5a9c6734581c2/README.md
+Upstream README Git blob: 8669166f6ef2b0c7029cb2d5ba042ac885e20081
+Canonical Apache text: https://www.apache.org/licenses/LICENSE-2.0.txt

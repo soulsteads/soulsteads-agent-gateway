@@ -2,6 +2,10 @@
 
 **[Agent Gateway](../README.md)**  /  [All guides](guide.md)
 
+This procedure produces a signed local OCI image bundle. Follow the separate
+[native release and install guide](native-releases.md) for GitHub archive and
+Debian qualification.
+
 Use a trusted Linux build machine with Docker, Trivy, OpenSSL, Python 3, and jq. Run `cargo test --locked` and the applicable [qualification checks](qualification.md) before promoting a build. Build from a clean checkout and use a versioned image tag. Give the deployment operator an independently authenticated copy of the signing public key. Keep the private key outside the source checkout and deployment host.
 
 ## Build and verify

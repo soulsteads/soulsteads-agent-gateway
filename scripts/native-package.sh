@@ -1,72 +1,82 @@
 #!/usr/bin/env bash
-# Build a local native archive and smoke the extracted executable. Never uploads.
+# Build and verify local native packages from the locked source tree.
 set -euo pipefail
+umask 077
 
-usage() {
-  echo "Usage: scripts/native-package.sh BINARY OUTPUT_DIR" >&2
-  exit 2
-}
-
-[[ $# == 2 ]] || usage
+[[ $# == 2 ]] || { printf 'Usage: %s BINARY OUTPUT_DIR\n' "$0" >&2; exit 2; }
 binary=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$1")
 out=$(python3 -c 'import os,sys; print(os.path.abspath(sys.argv[1]))' "$2")
-root=$(git rev-parse --show-toplevel)
-[[ -f "$binary" && -x "$binary" ]] || { echo "binary must be executable" >&2; exit 1; }
-for file in LICENSE NOTICE README.md; do
-  [[ -f "$root/$file" ]] || { echo "missing package file: $file" >&2; exit 1; }
-done
-
+root=$(cd -- "$(dirname -- "$0")/.." && pwd -P)
+name=soulsteads-agent-gateway
+[[ -f "$binary" && -x "$binary" ]] || { echo 'binary must be executable' >&2; exit 1; }
+arch=
 case "$(uname -s):$(uname -m)" in
-  Linux:x86_64) platform=linux-x86_64 ;;
-  Darwin:arm64) platform=macos-arm64 ;;
-  *) echo "unsupported native package host: $(uname -s):$(uname -m)" >&2; exit 1 ;;
+    Linux:x86_64) platform=linux-x86_64; target=x86_64-unknown-linux-gnu; arch=amd64 ;;
+    Linux:aarch64) platform=linux-aarch64; target=aarch64-unknown-linux-gnu; arch=arm64 ;;
+    Darwin:x86_64) platform=macos-x86_64; target=x86_64-apple-darwin ;;
+    Darwin:arm64) platform=macos-arm64; target=aarch64-apple-darwin ;;
+    *) echo 'unsupported native package host' >&2; exit 1 ;;
 esac
+version=$(python3 -c 'import sys,tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["package"]["version"])' "$root/Cargo.toml")
 mkdir -p "$out"
-stage=$(mktemp -d "${TMPDIR:-/tmp}/gateway-native.XXXXXXXX")
-trap 'rm -rf "$stage"' EXIT
-bundle="soulsteads-agent-gateway-$platform"
-archive="$out/$bundle.tar.gz"
-# Use the same deterministic tar and gzip metadata on Linux and macOS. The
-# executable is directly inside the platform directory, like other native tools.
-python3 - "$archive" "$bundle" "$root" "$binary" <<'PY'
+stage=$(mktemp -d "$out/.gateway-native.XXXXXXXX")
+trap 'rm -rf -- "$stage"' EXIT
+bundle="$name-$platform"
+dist="$stage/$bundle"
+mkdir "$dist" "$stage/extracted" "$stage/home" "$stage/debian"
+install -m 755 "$binary" "$dist/$name"
+install -m 644 "$root/LICENSE" "$root/NOTICE" "$root/README.md" "$root/third_party/MPL-SOURCE.md" "$dist/"
+python3 -B "$root/scripts/cargo-release-notices.py" "$root/Cargo.toml" "$dist/dependency-notices" \
+    --target "$target" --supplemental "$root/third_party/cargo-notices"
+
+archive="$stage/$bundle.tar.gz"
+python3 - "$archive" "$dist" <<'PY'
 import gzip
-import hashlib
-import pathlib
+from pathlib import Path
 import sys
 import tarfile
 
-archive, bundle, root, binary = sys.argv[1:]
-archive, root, binary = map(pathlib.Path, (archive, root, binary))
-files = [(root / name, 0o644) for name in ("LICENSE", "NOTICE", "README.md")]
-files.append((binary, 0o755))
+archive, bundle = map(Path, sys.argv[1:])
 with archive.open("wb") as stream, gzip.GzipFile(filename="", mode="wb", fileobj=stream, mtime=0) as compressed:
-    with tarfile.open(fileobj=compressed, mode="w", format=tarfile.USTAR_FORMAT) as package:
-        for path, mode in files:
-            name = path.name if mode == 0o644 else "soulsteads-agent-gateway"
-            member = tarfile.TarInfo(f"{bundle}/{name}")
-            member.mode = mode
+    with tarfile.open(fileobj=compressed, mode="w", format=tarfile.PAX_FORMAT) as package:
+        for path in sorted(bundle.rglob("*")):
+            if path.is_symlink():
+                raise SystemExit(f"Unexpected symlink: {path}")
+            if path.is_dir():
+                continue
+            member = tarfile.TarInfo(path.relative_to(bundle.parent).as_posix())
+            member.mode = 0o755 if path == bundle / "soulsteads-agent-gateway" else 0o644
             member.size = path.stat().st_size
-            with path.open("rb") as source:
-                package.addfile(member, source)
-digest = hashlib.sha256()
-with archive.open("rb") as stream:
-    for block in iter(lambda: stream.read(1024 * 1024), b""):
-        digest.update(block)
-archive.with_name(archive.name + ".sha256").write_text(f"{digest.hexdigest()}  {archive.name}\n", encoding="ascii")
+            with path.open("rb") as payload:
+                package.addfile(member, payload)
 PY
-
-extract="$stage/extracted"
-mkdir "$extract"
-tar -xzf "$archive" -C "$extract"
-expected=$(printf '%s/%s\n' "$bundle" LICENSE "$bundle" NOTICE "$bundle" README.md "$bundle" soulsteads-agent-gateway)
-actual=$(tar -tzf "$archive" | grep -v '/$' | LC_ALL=C sort)
-[[ "$actual" == "$expected" ]] || { printf 'unexpected archive inventory:\n%s\n' "$actual" >&2; exit 1; }
-for doc in LICENSE NOTICE README.md; do
-  cmp "$root/$doc" "$extract/$bundle/$doc"
+tar -xzf "$archive" -C "$stage/extracted"
+extract="$stage/extracted/$bundle"
+diff -rq "$dist" "$extract"
+smoke() {
+    local executable=$1
+    [[ "$(env -i HOME="$stage/home" XDG_CONFIG_HOME="$stage/home/config" PATH=/usr/bin:/bin "$executable" --version)" == "$name $version" ]]
+}
+smoke "$extract/$name"
+payload=("$archive")
+if [[ -n "$arch" ]]; then
+    deb=$(python3 -B "$root/scripts/package-deb.py" "$dist" "$stage/debian")
+    [[ "$(dpkg-deb -f "$deb" Architecture)" == "$arch" ]]
+    [[ "$(dpkg-deb -f "$deb" Version)" == "$version-1" ]]
+    dpkg-deb -x "$deb" "$stage/debian-installed"
+    cmp "$extract/$name" "$stage/debian-installed/usr/bin/$name"
+    doc="$stage/debian-installed/usr/share/doc/$name"
+    cmp "$dist/MPL-SOURCE.md" "$doc/MPL-SOURCE.md"
+    diff -rq "$dist/dependency-notices" "$doc/dependency-notices"
+    smoke "$stage/debian-installed/usr/bin/$name"
+    payload+=("$deb")
+fi
+for file in "${payload[@]}"; do
+    (
+        cd "$(dirname "$file")"
+        shasum -a 256 "${file##*/}" > "${file##*/}.sha256"
+        shasum -a 256 -c "${file##*/}.sha256"
+    )
+    mv -- "$file" "$file.sha256" "$out/"
 done
-cmp "$binary" "$extract/$bundle/soulsteads-agent-gateway"
-smoke_home="$stage/home"
-mkdir -m 0700 "$smoke_home"
-version=$(HOME="$smoke_home" XDG_CONFIG_HOME="$smoke_home/config" "$extract/$bundle/soulsteads-agent-gateway" --version)
-[[ "$version" == "soulsteads-agent-gateway $(sed -n 's/^version = "\([^"]*\)"/\1/p' "$root/Cargo.toml" | head -1)" ]]
-printf 'Native archive %s; SHA-256 manifest written; executable and docs verified; installed --version smoke: %s\n' "$archive" "$version"
+printf 'Qualified %s %s packages in %s\n' "$name" "$version" "$out"

@@ -1,9 +1,14 @@
-name: Native package candidate
+name: Native package qualification
 
 on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      expected_sha:
+        description: Exact main commit SHA to qualify for native release staging
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -12,37 +17,136 @@ concurrency:
   group: native-package-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  EXPECTED_MAIN_SHA: ${{ inputs.expected_sha }}
+
 jobs:
   native-package:
-    name: Native archive and installed CLI smoke (${{ matrix.platform }})
+    name: Native archives and installed CLI smoke (${{ matrix.target }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         include:
-          - platform: linux-x86_64
-            runner: ubuntu-24.04
-          - platform: macos-arm64
-            runner: macos-15
+          - {runner: ubuntu-24.04, platform: linux-x86_64, target: x86_64-unknown-linux-gnu, machine: x86_64, deb: amd64}
+          - {runner: ubuntu-24.04-arm, platform: linux-aarch64, target: aarch64-unknown-linux-gnu, machine: aarch64, deb: arm64}
+          - {runner: macos-15-intel, platform: macos-x86_64, target: x86_64-apple-darwin, machine: x86_64}
+          - {runner: macos-15, platform: macos-arm64, target: aarch64-apple-darwin, machine: arm64}
     env:
       CARGO_TERM_COLOR: always
       RUSTUP_TOOLCHAIN: '1.98.1'
+      EXPECTED_TARGET: ${{ matrix.target }}
+      EXPECTED_MACHINE: ${{ matrix.machine }}
+      EXPECTED_PLATFORM: ${{ matrix.platform }}
+      EXPECTED_DEBIAN_ARCH: ${{ matrix.deb }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Install Rust toolchain
-        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-      - name: Build locked native executable
-        run: cargo build --locked --release
-      - name: Package and smoke extracted executable
-        env:
-          EXPECTED_PLATFORM: ${{ matrix.platform }}
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+      - name: Verify exact checkout and runner
+        shell: bash
         run: |
           set -euo pipefail
-          output="$(mktemp -d "$RUNNER_TEMP/gateway-package.XXXXXXXX")"
-          bash scripts/native-package.sh target/release/soulsteads-agent-gateway "$output"
+          python3 scripts/collect-native-release.py check
+          revision=$(git rev-parse HEAD)
+          printf 'Checked out %s (tree %s) on %s %s\n' "$revision" "$(git rev-parse 'HEAD^{tree}')" "$(uname -s)" "$(uname -m)"
+          [[ "$revision" == "$GITHUB_SHA" && "$(uname -m)" == "$EXPECTED_MACHINE" ]]
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            [[ "$(dpkg --print-architecture)" == "$EXPECTED_DEBIAN_ARCH" ]]
+          fi
+      - name: Install Rust toolchain
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - name: Cache locked release dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        continue-on-error: true
+        with:
+          prefix-key: gateway-native-release-v1
+          key: ${{ matrix.target }}-release-default-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('Cargo.lock') }}
+          env-vars: CARGO CC CFLAGS CXX CMAKE RUST ImageOS
+          cache-bin: 'false'
+          cache-workspace-crates: 'false'
+          save-if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
+      - name: Build locked native executable
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(rustc -vV | sed -n 's/^host: //p')" == "$EXPECTED_TARGET" ]]
+          cargo build --locked --release
+      - name: Package and smoke extracted executable
+        id: packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          output=$(mktemp -d "$RUNNER_TEMP/gateway-package.XXXXXXXX")
+          smoke_home=$(mktemp -d "$RUNNER_TEMP/gateway-installed.XXXXXXXX")
+          export SOURCE_DATE_EPOCH
+          SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+          binary=target/release/soulsteads-agent-gateway
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            [[ "$(lipo -archs "$binary")" == "$EXPECTED_MACHINE" ]]
+          fi
+          bash scripts/native-package.sh "$binary" "$output"
           cd "$output"
           shasum -a 256 -c "soulsteads-agent-gateway-$EXPECTED_PLATFORM.tar.gz.sha256"
-          printf 'Candidate retained only on this runner: %s\n' "$output"
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            shasum -a 256 -c ./*.deb.sha256
+            sudo apt-get install --yes "$output"/*.deb
+            version=$(dpkg-query -W -f='${Version}' soulsteads-agent-gateway)
+            architecture=$(dpkg-query -W -f='${Architecture}' soulsteads-agent-gateway)
+            [[ "$architecture" == "$EXPECTED_DEBIAN_ARCH" ]]
+            [[ "$(HOME="$smoke_home" XDG_CONFIG_HOME="$smoke_home/config" /usr/bin/soulsteads-agent-gateway --version)" == "soulsteads-agent-gateway ${version%-1}" ]]
+          fi
+          cd "$GITHUB_WORKSPACE"
+          python3 scripts/collect-native-release.py record "$EXPECTED_PLATFORM" "$output"
+          printf 'directory=%s\n' "$output" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: gateway-native-${{ github.run_attempt }}-${{ matrix.platform }}
+          path: ${{ steps.packages.outputs.directory }}
+          if-no-files-found: error
+          retention-days: 14
+
+  collect:
+    name: Verify four native packages and assets
+    needs: native-package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+      - name: Verify aggregate checkout
+        run: python3 scripts/collect-native-release.py check
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: gateway-native-${{ github.run_attempt }}-*
+          path: native-matrix
+      - name: Validate exact matrix bytes and provenance
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/collect-native-release.py collect native-matrix native-assets
+          (cd native-assets && sha256sum -c --strict SHA256SUMS)
+          {
+            printf '### Gateway native package verification\n\n'
+            jq -r '"Gateway \(.version), checkout \(.revision) (tree \(.tree))" + "\n\n" +
+              "Eligible for separate staging: \(.eligible_for_staging)"' native-assets/provenance.json
+            printf '\n```text\n'
+            cat native-assets/SHA256SUMS
+            printf '```\n'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: gateway-verified-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}-${{ github.sha }}-attempt-${{ github.run_attempt }}
+          path: native-assets/
+          if-no-files-found: error
+          retention-days: 14
