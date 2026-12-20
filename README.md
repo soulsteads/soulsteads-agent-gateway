@@ -19,6 +19,12 @@ See [how to read the policy dashboard](docs/operator-console.md#read-the-policy-
 
 [![An isolated agent requests an action. Gateway policy allows it automatically, waits for human approval, or denies it. The gateway uses the provider key for permitted calls; the agent never receives it.](docs/diagrams/gateway-overview.svg)](docs/diagrams/gateway-overview.svg)
 
+## Gateway in action
+
+See which operations a workload can run and where a human must approve. This desktop view shows the release agent’s policy in a demo gateway, including a production promotion that needs two operators.
+
+![Gateway’s desktop policy dashboard for a demo release agent, showing allowed, approval-required, and denied operations.](assets/gateway-policy-dashboard.jpg)
+
 <a name="what-you-can-control"></a>
 
 ## What you can do
