@@ -38,17 +38,20 @@ for line in sys.stdin:
             value = {'open': True}
         elif name == 'browser_inspect':
             assert arguments == {} and active
+            nodes = [{'role': 'heading', 'name': 'Monthly report'}]
+            if mode == 'multilingual':
+                nodes = [{'role': 'paragraph', 'name': '𠮷' * 200}] * 90
             value = {'page': {'title': 'Fixture', 'url': 'file:///workspace/' +
                               ('other.html' if mode == 'wrong-page' else 'report.html')},
-                     'nodes': [{'role': 'heading', 'name': 'Monthly report'}]}
+                     'nodes': nodes}
         elif name == 'browser_close':
             assert arguments == {} and active
             active = False
             value = {'closed': True}
         else:
             raise AssertionError(name)
-        result = {'content': [{'type': 'text', 'text': json.dumps(value)}]}
-    print(json.dumps({'jsonrpc': '2.0', 'id': r['id'], 'result': result}), flush=True)
+        result = {'content': [{'type': 'text', 'text': json.dumps(value, ensure_ascii=False)}]}
+    print(json.dumps({'jsonrpc': '2.0', 'id': r['id'], 'result': result}, ensure_ascii=False), flush=True)
 """
 
 
@@ -70,6 +73,15 @@ class TestBridge(unittest.TestCase):
         self.assertEqual(pc.control("snapshot"), expected)
         self.assertEqual(pc.control("close"), {"closed": True})
         self.assertEqual(pc.control("open"), expected)
+
+    def test_multilingual_report_is_truncated_after_stdio_decode(self):
+        pc = self.computer("multilingual")
+        snapshot = pc.control("open")
+        full_text = "Fixture\n" + "\n".join(["𠮷" * 200] * 90)
+        expected = full_text.encode("utf-8")[:12 * 1024].decode("utf-8", "ignore")
+        self.assertEqual(snapshot, {"text": expected, "refs": []})
+        self.assertEqual(pc.control("snapshot"), snapshot)
+        self.assertEqual(pc.control("close"), {"closed": True})
 
     def test_wrong_page_stops_worker_session(self):
         pc = self.computer("wrong-page")

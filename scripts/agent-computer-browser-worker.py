@@ -14,7 +14,10 @@ import stat
 import subprocess
 import time
 
-MAX_FRAME = 64 * 1024
+# Agent Computer bounds inspection at 90 nodes with 200 characters each for
+# role and name. Budget for UTF-8 and two layers of JSON escaping, plus the
+# page metadata and MCP envelope. The separate Gateway output cap stays below.
+MAX_FRAME = 512 * 1024
 MAX_TEXT = 12 * 1024
 LOCAL_PAGE = "file:///workspace/"
 TOOLS = {"open", "snapshot", "close"}
