@@ -19,14 +19,22 @@ Decide which outside actions each agent can take. A routine status check can run
 - **Stay in the loop on sensitive changes.** Require human approval where it matters and inspect what was allowed, denied, or sent.
 - **Keep isolated agents isolated.** Configure the workload’s network separately to block direct internet access. Installing Gateway alone does not change that network.
 
+### What this looks like in practice
+
+**Let a release agent watch a build without giving it the keys to production.** Allow build-status checks to run automatically. When the agent requests a production promotion, require two people to approve it. Requests for actions outside the policy are denied, and you can see each decision in the console.
+
+**Turn off access for one agent without interrupting the rest.** Give each worker its own Gateway key. If a temporary worker finishes its job, revoke just that worker’s access. Other workers keep using their own keys, and you don’t need to rotate the provider’s credentials just to retire that worker.
+
+**Return only what the agent needs.** If a job only needs a build’s status, an operator can configure the response to expose that field instead of handing over the full provider response.
+
 Gateway controls outside service actions; [Model Router](https://github.com/soulsteads/soulsteads-model-router) routes requests to model servers. Neither requires the other.
 
 ## Try it
 
 [Start the private console](docs/service.md) and inspect the example operations. For an isolated workload, follow the [restricted deployment guide](docs/containers.md#restricted-docker-deployment).
 
-<a name="what-you-can-control"></a><a name="native-package-candidate-status"></a>
-[Access controls, native package status, and smoke checks](docs/setup-and-verification.md)
+<a name="what-you-can-control"></a><a name="native-package-candidate-status"></a><a name="native-packages"></a>
+[Access controls and smoke checks](docs/setup-and-verification.md) · [Native packages](docs/native-releases.md) · [Contributing](CONTRIBUTING.md)
 
 ## Guides
 
