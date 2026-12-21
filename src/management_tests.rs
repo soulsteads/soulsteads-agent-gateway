@@ -84,6 +84,351 @@ async fn login(admin: &Router, username: &str, password: &str) -> String {
     body(res).await["token"].as_str().unwrap().into()
 }
 
+async fn password_change_fixture(db: &FixtureDb) -> (Router, Router, String) {
+    let (admin, agent) = managed(db, "127.0.0.1:1".parse().unwrap());
+    let setup = json_request(
+        &admin,
+        "POST",
+        "/v1/auth/setup",
+        Some(ADMIN),
+        Some(json!({"username":OWNER,"password":PASSWORD})),
+    )
+    .await;
+    assert_eq!(setup.status(), StatusCode::CREATED);
+    let owner = body(setup).await["token"].as_str().unwrap().to_owned();
+    let create = json_request(
+        &admin,
+        "POST",
+        "/v1/users",
+        Some(&owner),
+        Some(json!({"username":VIEWER,"role":"viewer","password":PASSWORD})),
+    )
+    .await;
+    assert_eq!(create.status(), StatusCode::CREATED);
+    (admin, agent, owner)
+}
+
+const CHANGE_PASSWORD: &str = "/v1/auth/password";
+
+async fn change_password(router: &Router, key: Option<&str>, current: &str) -> Response {
+    json_request(
+        router,
+        "POST",
+        CHANGE_PASSWORD,
+        key,
+        Some(json!({"current_password":current,"new_password":RESET})),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn self_password_change_rotates_only_the_viewers_credentials_and_sessions() {
+    let db = FixtureDb::new();
+    let (admin, _, owner) = password_change_fixture(&db).await;
+    let viewer = login(&admin, VIEWER, PASSWORD).await;
+    let other_session = login(&admin, VIEWER, PASSWORD).await;
+    assert!(viewer != other_session);
+
+    let changed = change_password(&admin, Some(&viewer), PASSWORD).await;
+    assert_eq!(changed.status(), StatusCode::NO_CONTENT);
+    assert_eq!(changed.headers()[header::CACHE_CONTROL], "no-store");
+    let request_id = changed.headers()["x-request-id"]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        axum::body::to_bytes(changed.into_body(), 1024)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    for old in [&viewer, &other_session] {
+        assert_eq!(
+            request(&admin, "GET", "/v1/rules", Some(old), None)
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    let old_login = json_request(
+        &admin,
+        "POST",
+        "/v1/auth/login",
+        None,
+        Some(json!({"username":VIEWER,"password":PASSWORD})),
+    )
+    .await;
+    assert_eq!(old_login.status(), StatusCode::UNAUTHORIZED);
+    let replacement = login(&admin, VIEWER, RESET).await;
+    assert_eq!(
+        request(&admin, "GET", "/v1/rules", Some(&replacement), None)
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        request(&admin, "GET", "/v1/users", Some(&replacement), None)
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    let users = request(&admin, "GET", "/v1/users", Some(&owner), None).await;
+    assert_eq!(users.status(), StatusCode::OK);
+    assert_eq!(
+        body(users).await,
+        json!([
+            {"username":OWNER,"role":"owner","enabled":true},
+            {"username":VIEWER,"role":"viewer","enabled":true}
+        ])
+    );
+    login(&admin, OWNER, PASSWORD).await;
+
+    let audit = body(request(&admin, "GET", "/v1/audit", Some(&owner), None).await).await;
+    let events: Vec<_> = audit["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|event| event["request_id"] == request_id)
+        .collect();
+    assert_eq!(events.len(), 2);
+    for event in &events {
+        assert_eq!(event["actor"], "operator/viewer");
+        assert_eq!(event["action"], "POST /v1/auth/password");
+        assert_eq!(event["resource"], "");
+        assert!(event["version"].is_null());
+    }
+    assert!(events.iter().any(|event| event["status"] == 0));
+    assert!(events.iter().any(|event| event["status"] == 204));
+    let exported = audit.to_string();
+    for secret in [
+        PASSWORD,
+        RESET,
+        &viewer,
+        &other_session,
+        &replacement,
+        "$argon2",
+    ] {
+        assert!(
+            !exported.contains(secret),
+            "audit export contained credential material"
+        );
+    }
+}
+
+#[tokio::test]
+async fn self_password_change_with_wrong_current_password_leaves_verifier_and_session_unchanged() {
+    let db = FixtureDb::new();
+    let (admin, _, _) = password_change_fixture(&db).await;
+    let viewer = login(&admin, VIEWER, PASSWORD).await;
+    let conn = rusqlite::Connection::open(db.file()).unwrap();
+    let verifier = || {
+        conn.query_row(
+            "SELECT password_hash FROM operators WHERE username=?1",
+            [VIEWER],
+            |row| row.get::<_, String>(0),
+        )
+        .unwrap()
+    };
+    let before = verifier();
+    let rejected = change_password(&admin, Some(&viewer), "test-only-incorrect-password").await;
+    assert_eq!(rejected.status(), StatusCode::FORBIDDEN);
+    assert!(
+        axum::body::to_bytes(rejected.into_body(), 1024)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(verifier() == before, "denial modified the stored verifier");
+    assert_eq!(
+        request(&admin, "GET", "/v1/rules", Some(&viewer), None)
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    login(&admin, VIEWER, PASSWORD).await;
+}
+
+#[tokio::test]
+async fn self_password_change_rejects_nonlocal_or_stale_sessions_and_target_overrides() {
+    let db = FixtureDb::new();
+    let (admin, agent, owner) = password_change_fixture(&db).await;
+    let viewer = login(&admin, VIEWER, PASSWORD).await;
+    let grant = json_request(
+        &admin,
+        "POST",
+        "/v1/keys",
+        Some(&owner),
+        Some(json!({"agent":"worker","routes":["read"],"ttl_seconds":120})),
+    )
+    .await;
+    assert_eq!(grant.status(), StatusCode::CREATED);
+    let grant = body(grant).await;
+    let workload = grant["key"].as_str().unwrap();
+    for token in [None, Some(ADMIN), Some(workload)] {
+        assert_eq!(
+            change_password(&admin, token, PASSWORD).await.status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    assert_eq!(
+        change_password(&agent, Some(&viewer), PASSWORD)
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+
+    let legacy = App::new(
+        serde_json::from_value(json!({
+            "routes":{"read":{"method":"GET","url":"https://example.com/v1/items"}},
+            "agents":{"worker":["read"]}
+        }))
+        .unwrap(),
+        ADMIN.as_bytes(),
+        |_| None,
+    )
+    .unwrap();
+    let (legacy, _) = routers(legacy);
+    assert_eq!(
+        change_password(&legacy, Some(ADMIN), PASSWORD)
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+
+    // An unrecognized field name can itself contain a secret. Reject without echoing it.
+    let invalid = json_request(&admin, "POST", CHANGE_PASSWORD, Some(&viewer),
+        Some(json!({"username":OWNER,"current_password":PASSWORD,"new_password":RESET,(PASSWORD):RESET}))).await;
+    assert_eq!(invalid.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(invalid.headers()[header::CACHE_CONTROL], "no-store");
+    assert!(
+        axum::body::to_bytes(invalid.into_body(), 1024)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    let disabled = json_request(
+        &admin,
+        "PATCH",
+        "/v1/users/viewer",
+        Some(&owner),
+        Some(json!({"enabled":false})),
+    )
+    .await;
+    assert_eq!(disabled.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        change_password(&admin, Some(&viewer), PASSWORD)
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn self_password_change_keeps_attempt_limits_separate_between_accounts_and_login() {
+    let db = FixtureDb::new();
+    let (admin, _, owner) = password_change_fixture(&db).await;
+    let viewer = login(&admin, VIEWER, PASSWORD).await;
+    for _ in 0..10 {
+        assert_eq!(
+            change_password(&admin, Some(&viewer), "fixture-incorrect")
+                .await
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+    }
+    assert_eq!(
+        change_password(&admin, Some(&viewer), PASSWORD)
+            .await
+            .status(),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    login(&admin, VIEWER, PASSWORD).await;
+    assert_eq!(
+        change_password(&admin, Some(&owner), PASSWORD)
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+}
+
+#[tokio::test]
+async fn self_password_change_rejects_line_breaks_that_browser_password_fields_strip() {
+    let db = FixtureDb::new();
+    let (admin, _, _) = password_change_fixture(&db).await;
+    let viewer = login(&admin, VIEWER, PASSWORD).await;
+    for candidate in ["fixture-password\nline", "fixture-password\rline"] {
+        let response = json_request(
+            &admin,
+            "POST",
+            CHANGE_PASSWORD,
+            Some(&viewer),
+            Some(json!({"current_password":PASSWORD,"new_password":candidate})),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+    login(&admin, VIEWER, PASSWORD).await;
+}
+
+#[tokio::test]
+async fn self_password_change_sign_in_parser_does_not_echo_malformed_credentials() {
+    let db = FixtureDb::new();
+    let (admin, _, _) = password_change_fixture(&db).await;
+    let malformed = json_request(
+        &admin,
+        "POST",
+        "/v1/auth/login",
+        None,
+        Some(json!({"username":VIEWER,"password":794236207923_i64})),
+    )
+    .await;
+    assert_eq!(malformed.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        axum::body::to_bytes(malformed.into_body(), 1024)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn self_password_change_at_escaped_input_limit_can_still_sign_in() {
+    let db = FixtureDb::new();
+    let (admin, _, owner) = password_change_fixture(&db).await;
+    let username = "a".repeat(64);
+    let created = json_request(
+        &admin,
+        "POST",
+        "/v1/users",
+        Some(&owner),
+        Some(json!({"username":username,"password":PASSWORD,"role":"viewer"})),
+    )
+    .await;
+    assert_eq!(created.status(), StatusCode::CREATED);
+    let viewer = login(&admin, &username, PASSWORD).await;
+    let escaped = "\u{0001}".repeat(1024);
+    let changed = json_request(
+        &admin,
+        "POST",
+        CHANGE_PASSWORD,
+        Some(&viewer),
+        Some(json!({"current_password":PASSWORD,"new_password":escaped})),
+    )
+    .await;
+    assert_eq!(changed.status(), StatusCode::NO_CONTENT);
+    let encoded_name = "\\u0061".repeat(64);
+    let encoded_password = serde_json::to_string(&escaped).unwrap();
+    let login_body = format!(r#"{{"username":"{encoded_name}","password":{encoded_password}}}"#);
+    assert_eq!(
+        request(&admin, "POST", "/v1/auth/login", None, Some(&login_body))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+}
+
 #[tokio::test]
 async fn managed_onboarding_roles_live_rule_revocation_and_restart() {
     let db = FixtureDb::new();

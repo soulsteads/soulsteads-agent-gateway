@@ -12,14 +12,17 @@ function notice(message, error = false) {
   $('notice').classList.toggle('error', error);
 }
 
-async function api(context, path, options = {}) {
+async function api(context, path, options = {}, {signal = context?.controller?.signal, expectStatus} = {}) {
   const headers = {Accept: 'application/json'};
   Object.assign(headers, options.headers);
   if (context?.key) headers.Authorization = `Bearer ${context.key}`;
   if (options.body !== undefined) headers['Content-Type'] = 'application/json';
   const response = await fetch(path, {
-    ...options, headers, cache: 'no-store', credentials: 'same-origin', redirect: 'error', signal: context?.controller?.signal
+    ...options, headers, cache: 'no-store', credentials: 'same-origin', redirect: 'error', signal
   });
+  if (response.ok && expectStatus !== undefined && response.status !== expectStatus) {
+    throw new Error('Unexpected gateway response.');
+  }
   if (response.status === 204) return null;
   const payload = await response.json().catch(() => null);
   if (!response.ok) {
@@ -424,6 +427,9 @@ function lock(showNotice = true) {
     session.key = '';
   }
   session = null;
+  $('password-change').close();
+  resetPasswordChange();
+  $('open-password-change').hidden = true;
   data = null;
   resetDashboard();
   busy = false;
@@ -499,6 +505,7 @@ async function connectConsole(context) {
     $('auth-intro').hidden = true;
     $('unlock').hidden = $('auth-panel').hidden = true;
     $('identity').textContent = context.role ? `${context.username} · ${context.role}` : 'Admin key session';
+    $('open-password-change').hidden = !context.localAccount;
     showSection(location.hash.slice(1), true);
     if (context.role) {
       $('rules-status').textContent = 'Loading saved policy…';
@@ -691,7 +698,7 @@ function renderAuth() {
   const bootstrap = textInput('password', 'off');
   user.required = password.required = bootstrap.required = true;
   user.maxLength = 64;
-  password.maxLength = 512;
+  password.maxLength = setup ? 512 : 1024;
   if (setup) {
     password.minLength = 12;
     user.pattern = '[A-Za-z0-9_.\\-]+';
@@ -732,7 +739,7 @@ function renderAuth() {
     try {
       const result = await api(setup ? {key: secret} : null, `/v1/auth/${setup ? 'setup' : 'login'}`, sendJson('POST', body));
       authMode = 'login';
-      const ctx = {key: result.token, role: result.role, username: result.username, controller: new AbortController()};
+      const ctx = {key: result.token, role: result.role, username: result.username, localAccount: true, controller: new AbortController()};
       await connectConsole(ctx);
       if (session !== ctx) return;
       $('auth-panel').replaceChildren();
@@ -769,6 +776,74 @@ function renderAuth() {
     panel.insertBefore(sso, form);
   }
 }
+
+function resetPasswordChange() {
+  $('password-change-form').reset();
+  $('password-change-status').textContent = '';
+  for (const control of $('password-change-form').elements) control.disabled = false;
+}
+
+$('open-password-change').addEventListener('click', () => {
+  if (!session?.localAccount || $('password-change').open) return;
+  resetPasswordChange();
+  $('password-change').showModal();
+});
+$('cancel-password').addEventListener('click', () => $('password-change').close());
+$('password-change').addEventListener('cancel', event => {
+  if ($('save-password').disabled) event.preventDefault();
+});
+$('password-change').addEventListener('close', () => {
+  if (!$('password-change').open) resetPasswordChange();
+});
+$('password-change-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  const ctx = session;
+  if (!ctx?.localAccount || !$('password-change').open || $('save-password').disabled) return;
+  const form = event.currentTarget;
+  const status = $('password-change-status');
+  const current = $('current-password').value;
+  const next = $('new-password').value;
+  if (next !== $('confirm-password').value) {
+    status.textContent = 'New passwords do not match.';
+    return;
+  }
+  const encoder = new TextEncoder();
+  if (encoder.encode(next).length < 12) {
+    status.textContent = 'The new password must be at least 12 bytes.';
+    return;
+  }
+  if ([current, next].some(value => encoder.encode(value).length > 1024)) {
+    status.textContent = 'Each password must be at most 1024 bytes.';
+    return;
+  }
+  resetPasswordChange();
+  for (const control of form.elements) control.disabled = true;
+  try {
+    const signal = AbortSignal.any([ctx.controller.signal, AbortSignal.timeout(30_000)]);
+    await api(ctx, '/v1/auth/password', sendJson('POST', {current_password: current, new_password: next}), {signal, expectStatus: 204});
+    if (session !== ctx) return;
+    lock(false);
+    notice('Password changed. Sign in again.');
+    $('auth-panel').querySelector('input')?.focus();
+  } catch (error) {
+    if (session !== ctx) return;
+    if (error.status === 401 || !error.status || error.status >= 500) {
+      lock(false);
+      notice(error.status === 401 ? 'Your session ended. Sign in again.'
+        : 'The Gateway did not confirm the password change. Sign in again to check which password works.', true);
+      $('auth-panel').querySelector('input')?.focus();
+    } else {
+      status.textContent = error.status === 403
+        ? 'Current password was not accepted, or your account is not eligible to change it.'
+        : error.message;
+    }
+  } finally {
+    if (session === ctx) {
+      for (const control of form.elements) control.disabled = false;
+      $('current-password').focus();
+    }
+  }
+});
 
 async function signOut() {
   const current = session;

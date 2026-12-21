@@ -350,6 +350,89 @@ async function stopGateway(process) {
     await page.getByRole('button',{name:'Add user'}).click();
     await waitStatus(page, 'notice', 'User added.');
     await page.locator('#users').getByText('fixture-reviewer',{exact:true}).waitFor();
+    const reviewer = await browser.newPage({viewport:{width:320,height:800}});
+    try {
+      reviewer.setDefaultTimeout(8000);
+      const previous = 'fixture-reviewer-password';
+      const next = 'é'.repeat(6); // Exactly 12 UTF-8 bytes, fewer than 12 code units.
+      const signIn = async password => {
+        const panel = reviewer.locator('#auth-panel');
+        await panel.getByLabel('Username').fill('fixture-reviewer');
+        await panel.getByLabel('Password', {exact:true}).fill(password);
+        await panel.getByRole('button', {name:'Sign in', exact:true}).click();
+      };
+      await reviewer.goto(admin + '/console');
+      const changeControl = reviewer.getByRole('button', {name:'Change password', exact:true});
+      assert.equal(await changeControl.count(), 0, 'unavailable while signed out');
+      await signIn(previous);
+      await reviewer.getByText('fixture-reviewer · operator', {exact:true}).waitFor();
+      await changeControl.click();
+      const dialog = reviewer.getByRole('dialog', {name:'Change password'});
+      await dialog.getByText(/ends all your Gateway sessions/).waitFor();
+      await axe(reviewer, '320px change password dialog');
+      const submit = dialog.getByRole('button', {name:'Change password', exact:true});
+      let mutations = 0;
+      reviewer.on('request', request => {
+        if (request.url() === admin + '/v1/auth/password' && request.method() === 'POST') mutations++;
+      });
+      const fill = async (current, confirmation) => {
+        await dialog.getByLabel('Current password', {exact:true}).fill(current);
+        await dialog.getByLabel('New password', {exact:true}).fill(next);
+        await dialog.getByLabel('Confirm new password', {exact:true}).fill(confirmation);
+      };
+      await fill(previous, 'fixture-mismatched-confirmation');
+      await submit.click();
+      await dialog.getByRole('status').filter({hasText:'New passwords do not match.'}).waitFor();
+      assert.equal(mutations, 0);
+      await fill('fixture-wrong-current-password', next);
+      await submit.click();
+      await dialog.getByRole('status').filter({hasText:'Current password was not accepted'}).waitFor();
+      assert.equal(mutations, 1);
+      assert.equal(await dialog.getByLabel('Current password', {exact:true}).inputValue(), '');
+      await fill(previous, next);
+      await submit.click();
+      await waitStatus(reviewer, 'notice', 'Password changed. Sign in again.');
+      assert.equal(mutations, 2);
+      assert.equal(await dialog.count(), 0);
+      assert.equal(await changeControl.count(), 0);
+      await signIn(previous);
+      await waitStatus(reviewer, 'notice', 'Credentials were not accepted.');
+      await signIn(next);
+      await reviewer.getByText('fixture-reviewer · operator', {exact:true}).waitFor();
+      await changeControl.waitFor();
+
+      // A 2xx other than the documented 204 does not confirm the change.
+      const changeUrl = admin + '/v1/auth/password';
+      await reviewer.route(changeUrl, route => route.fulfill({status:200, body:'Unexpected response'}), {times:1});
+      await changeControl.click();
+      await fill(next, next);
+      await submit.click();
+      await waitStatus(reviewer, 'notice', 'The Gateway did not confirm the password change.');
+      await signIn(next);
+      await reviewer.getByText('fixture-reviewer · operator', {exact:true}).waitFor();
+
+      // Stall just this test request and shorten the real browser deadline.
+      await reviewer.evaluate(() => {
+        const timeout = AbortSignal.timeout.bind(AbortSignal);
+        AbortSignal.timeout = ms => timeout(Math.min(1000, ms));
+      });
+      let release;
+      const stalled = new Promise(resolve => { release = resolve; });
+      await reviewer.route(changeUrl, async route => {
+        await stalled;
+        await route.abort().catch(() => {});
+      }, {times:1});
+      try {
+        await changeControl.click();
+        await fill(next, next);
+        await submit.click();
+        await waitStatus(reviewer, 'notice', 'The Gateway did not confirm the password change.');
+      } finally {
+        release();
+      }
+    } finally {
+      await reviewer.close();
+    }
     await nav(page, 'Workload keys');
     confirm(page);
     await page.getByRole('button',{name:'Revoke',exact:true}).click();
@@ -370,8 +453,16 @@ async function stopGateway(process) {
     mobile.setDefaultTimeout(8000);
     await mobile.context().addCookies([{name:'test-subject',value:'sso-viewer-test',url:proxy}]);
     await mobile.goto(proxy + '/console');
+    const ssoResponse = mobile.waitForResponse(response => response.url() === proxy + '/v1/auth/sso');
     await mobile.getByRole('button',{name:'Sign in with SSO'}).click();
     await mobile.getByText('sso:sso-viewer-test · viewer').waitFor();
+    assert.equal(await mobile.getByRole('button', {name:'Change password', exact:true}).count(), 0);
+    const {token: ssoToken} = await (await ssoResponse).json();
+    const ssoChange = await mobile.request.post(proxy + '/v1/auth/password', {
+      headers:{Authorization:'Bearer ' + ssoToken},
+      data:{current_password:password,new_password:'fixture-sso-replacement'},
+    });
+    assert.equal(ssoChange.status(), 403);
     await mobile.locator('#dashboard-content').getByText('read-inbox', {exact:true}).click();
     assert.equal(await mobile.getByRole('button', {name:'Manage in Connections'}).count(), 0);
     assert.equal(await mobile.getByText('No saved connection grants', {exact:true}).count(), 0);

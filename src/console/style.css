@@ -241,6 +241,10 @@ summary { cursor: pointer; color: var(--brand-strong); font-weight: 660; padding
 #notice.error { background: var(--danger-soft); border-color: #b86678; color: var(--danger); }
 .auth-form > input, .auth-form > label input { width: 100%; }
 .auth-form > button { margin-top: .8rem; }
+.password-dialog { width: min(27rem, calc(100% - 2rem)); color: var(--ink); }
+.password-dialog::backdrop { background: rgb(0 0 0 / .45); }
+.password-dialog .actions { margin-top: .85rem; }
+#password-change-status { color: var(--danger); }
 .user-row, .rule-row { display: flex; flex-wrap: wrap; align-items: end; gap: .55rem; padding: .52rem 0; }
 .user-row label, .rule-row label { flex: 1 1 8rem; min-width: 0; }
 .user-row input:not([type=checkbox]), .user-row select, .rule-row input, .rule-row select { width: 100%; }

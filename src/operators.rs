@@ -12,7 +12,7 @@ use argon2::{
 };
 use axum::{
     Json, Router,
-    extract::{Path as PathParam, State},
+    extract::{DefaultBodyLimit, Path as PathParam, State, rejection::JsonRejection},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::{delete, get, patch, post},
@@ -22,6 +22,7 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 const MAX_PASSWORD_BYTES: usize = 1024;
 const MAX_USERNAME_BYTES: usize = 64;
@@ -30,6 +31,7 @@ const SESSION_LIMIT: usize = 1024;
 const LOGIN_WINDOW: Duration = Duration::from_secs(60);
 const LOGIN_LIMIT: u8 = 10;
 const LOGIN_BUCKET_LIMIT: usize = 256;
+const PASSWORD_CHANGE_SLOTS: usize = 4;
 
 #[cfg(target_os = "macos")]
 fn process_lock_file(path: &Path) -> std::io::Result<File> {
@@ -113,15 +115,23 @@ struct Inner {
     db: Mutex<Connection>,
     sessions: Mutex<HashMap<[u8; 32], Session>>,
     login_attempts: Mutex<HashMap<String, (Instant, u8)>>,
+    password_change_attempts: Mutex<HashMap<String, PasswordChangeBucket>>,
+    password_change_slots: Arc<Semaphore>,
     sso: RwLock<Option<Sso>>,
     suspended: RwLock<HashSet<String>>,
 }
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 struct Session {
     username: String,
     role: Role,
     expires: Instant,
     sso_revision: Option<[u8; 32]>,
+}
+
+struct PasswordChangeBucket {
+    start: Instant,
+    attempts: u8,
+    slot: Arc<Semaphore>,
 }
 
 struct Sso {
@@ -405,6 +415,8 @@ impl Store {
                 db: Mutex::new(conn),
                 sessions: Mutex::new(HashMap::new()),
                 login_attempts: Mutex::new(HashMap::new()),
+                password_change_attempts: Mutex::new(HashMap::new()),
+                password_change_slots: Arc::new(Semaphore::new(PASSWORD_CHANGE_SLOTS)),
                 sso: RwLock::new(None),
                 suspended: RwLock::new(suspended),
             }),
@@ -412,9 +424,10 @@ impl Store {
     }
 
     fn authenticated(&self, headers: &HeaderMap) -> Result<Session, StatusCode> {
-        let token = crate::bearer(headers).ok_or(StatusCode::UNAUTHORIZED)?;
-        let token = decode_token(token).ok_or(StatusCode::UNAUTHORIZED)?;
-        let key: [u8; 32] = Sha256::digest(token).into();
+        self.authenticated_session(&session_key(headers)?)
+    }
+
+    fn authenticated_session(&self, key: &[u8; 32]) -> Result<Session, StatusCode> {
         let mut sessions = self
             .inner
             .sessions
@@ -422,10 +435,7 @@ impl Store {
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
         let now = Instant::now();
         sessions.retain(|_, s| s.expires > now);
-        let session = sessions
-            .get(&key)
-            .cloned()
-            .ok_or(StatusCode::UNAUTHORIZED)?;
+        let session = sessions.get(key).cloned().ok_or(StatusCode::UNAUTHORIZED)?;
         drop(sessions);
         if self.is_suspended(&session.username)? {
             return Err(StatusCode::FORBIDDEN);
@@ -710,12 +720,64 @@ impl Store {
         }
         true
     }
+
+    fn admit_password_change(
+        &self,
+        username: &str,
+    ) -> Result<(OwnedSemaphorePermit, OwnedSemaphorePermit), StatusCode> {
+        // A local account cannot spend another account's budget or sign-in attempts.
+        let mut attempts = self
+            .inner
+            .password_change_attempts
+            .lock()
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        let now = Instant::now();
+        attempts.retain(|_, bucket| {
+            now.duration_since(bucket.start) < LOGIN_WINDOW || bucket.slot.available_permits() == 0
+        });
+        if attempts.len() >= SESSION_LIMIT && !attempts.contains_key(username) {
+            return Err(StatusCode::TOO_MANY_REQUESTS);
+        }
+        let bucket = attempts
+            .entry(username.to_owned())
+            .or_insert_with(|| PasswordChangeBucket {
+                start: now,
+                attempts: 0,
+                slot: Arc::new(Semaphore::new(1)),
+            });
+        if now.duration_since(bucket.start) >= LOGIN_WINDOW {
+            bucket.start = now;
+            bucket.attempts = 0;
+        }
+        if bucket.attempts >= LOGIN_LIMIT {
+            return Err(StatusCode::TOO_MANY_REQUESTS);
+        }
+        let account = bucket
+            .slot
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
+        let global = self
+            .inner
+            .password_change_slots
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
+        bucket.attempts += 1;
+        Ok((account, global))
+    }
 }
 
 #[derive(Deserialize)]
 struct Credentials {
     username: String,
     password: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PasswordChange {
+    current_password: String,
+    new_password: String,
 }
 #[derive(Serialize)]
 struct LoginReply {
@@ -751,12 +813,26 @@ pub(crate) fn routes() -> Router<crate::App> {
     Router::new()
         .route("/v1/auth/status", get(auth_status))
         .route("/v1/auth/setup", post(setup))
-        .route("/v1/auth/login", post(login))
         .route("/v1/auth/sso", post(sso_login))
         .route("/v1/auth/session", delete(logout))
         .route("/v1/users", get(list_users).post(create_user))
         .route("/v1/users/{username}", patch(update_user))
-        .layer(axum::extract::DefaultBodyLimit::max(4096))
+        .layer(DefaultBodyLimit::max(4096))
+        .merge(
+            Router::new()
+                // A password byte may take six bytes on the wire (\uXXXX).
+                .route(
+                    "/v1/auth/login",
+                    post(login).layer(DefaultBodyLimit::max(
+                        6 * (MAX_PASSWORD_BYTES + MAX_USERNAME_BYTES) + 128,
+                    )),
+                )
+                .route(
+                    "/v1/auth/password",
+                    post(change_password)
+                        .layer(DefaultBodyLimit::max(2 * MAX_PASSWORD_BYTES * 6 + 128)),
+                ),
+        )
 }
 
 fn db(state: &crate::App) -> Result<Arc<Store>, StatusCode> {
@@ -800,6 +876,12 @@ fn decode_token(s: &str) -> Option<[u8; 32]> {
             + (s.as_bytes()[2 * i + 1] as char).to_digit(16)? as u8;
     }
     Some(out)
+}
+fn session_key(headers: &HeaderMap) -> Result<[u8; 32], StatusCode> {
+    let raw = crate::bearer(headers)
+        .and_then(decode_token)
+        .ok_or(StatusCode::UNAUTHORIZED)?;
+    Ok(Sha256::digest(raw).into())
 }
 fn hash_password(password: String) -> Result<String, StatusCode> {
     let mut salt_bytes = [0u8; 16];
@@ -964,14 +1046,8 @@ async fn setup(
     let Ok(hash) = hash else {
         return reply(StatusCode::INTERNAL_SERVER_ERROR, ());
     };
-    let store2 = store.clone();
-    let username2 = username.clone();
     let inserted = blocking(move || {
-        let mut db = store2
-            .inner
-            .db
-            .lock()
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        let mut db = store.connection()?;
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
@@ -983,24 +1059,28 @@ async fn setup(
         }
         tx.execute(
             "INSERT INTO operators(username,password_hash,role,enabled) VALUES(?1,?2,'owner',1)",
-            params![username2, hash],
+            params![username, hash],
         )
         .map_err(|_| StatusCode::CONFLICT)?;
         tx.commit().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        Ok(())
+        // Publish the setup session under the same lock as login and rotation.
+        session(&store, username, Role::Owner)
     })
     .await;
     match inserted {
-        Ok(Ok(())) => match session(&store, username, Role::Owner) {
-            Ok(s) => login_response(StatusCode::CREATED, s),
-            Err(e) => reply(e, ()),
-        },
-        Ok(Err(e)) => reply(e, ()),
-        Err(_) => reply(StatusCode::INTERNAL_SERVER_ERROR, ()),
+        Ok(Ok(s)) => login_response(StatusCode::CREATED, s),
+        Ok(Err(e)) | Err(e) => reply(e, ()),
     }
 }
 
-async fn login(State(app): State<crate::App>, Json(input): Json<Credentials>) -> Response {
+async fn login(
+    State(app): State<crate::App>,
+    input: Result<Json<Credentials>, JsonRejection>,
+) -> Response {
+    let Json(input) = match input {
+        Ok(input) => input,
+        Err(error) => return reply(error.status(), ()),
+    };
     let Ok(store) = db(&app) else {
         return reply(StatusCode::NOT_FOUND, ());
     };
@@ -1072,14 +1152,99 @@ fn session_for_snapshot(
     session(store, username, role)
 }
 
+async fn change_password(
+    State(app): State<crate::App>,
+    headers: HeaderMap,
+    input: Result<Json<PasswordChange>, JsonRejection>,
+) -> Response {
+    let result = async {
+        let store = db(&app)?;
+        let key = session_key(&headers)?;
+        let caller = store.authenticated_session(&key)?;
+        if caller.sso_revision.is_some() || !valid_username(&caller.username) {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        // JSON rejection details can include input. Only return the status.
+        let Json(input) = input.map_err(|error| error.status())?;
+        if input.current_password.len() > MAX_PASSWORD_BYTES
+            || !valid_password(&input.new_password)
+            || input.new_password.contains(['\r', '\n'])
+        {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        let permits = store.admit_password_change(&caller.username)?;
+        blocking(move || {
+            // Keep both slots until the job finishes, even if HTTP is canceled.
+            let _permits = permits;
+            let snapshot = {
+                let db = store.connection()?;
+                account_snapshot(&db, &caller.username)?
+                    .filter(|(_, role, enabled)| *enabled == 1 && role == caller.role.as_str())
+                    .ok_or(StatusCode::UNAUTHORIZED)?
+            };
+            if !verify_password(input.current_password, snapshot.0.clone()) {
+                return Err(StatusCode::FORBIDDEN);
+            }
+            let hash = hash_password(input.new_password)?;
+            commit_password_change(&store, &key, &caller, &snapshot, &hash)
+        })
+        .await?
+    }
+    .await;
+    reply(result.err().unwrap_or(StatusCode::NO_CONTENT), ())
+}
+
+fn commit_password_change(
+    store: &Store,
+    key: &[u8; 32],
+    caller: &Session,
+    verified: &AccountSnapshot,
+    hash: &str,
+) -> Result<(), StatusCode> {
+    let mut db = store.connection()?;
+    let internal = |_| StatusCode::INTERNAL_SERVER_ERROR;
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(internal)?;
+    let username = &caller.username;
+    if crate::governance::suspended(&tx, "operator", username)? {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    // The salted verifier is the credential version. Recheck it along with the
+    // enabled flag and role under the lock used by account updates and login.
+    if account_snapshot(&tx, username)?.as_ref() != Some(verified) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    tx.execute(
+        "UPDATE operators SET password_hash=?2 WHERE username=?1",
+        params![username, hash],
+    )
+    .map_err(internal)?;
+    // Sign-out does not take the DB lock. Keep the session lock from this final
+    // check through commit and revocation, as for owner-initiated resets.
+    let mut sessions = store
+        .inner
+        .sessions
+        .lock()
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if !sessions
+        .get(key)
+        .is_some_and(|current| current == caller && current.expires > Instant::now())
+    {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    tx.commit().map_err(internal)?;
+    sessions.retain(|_, session| &session.username != username);
+    Ok(())
+}
+
 async fn logout(State(app): State<crate::App>, headers: HeaderMap) -> Response {
     let Ok(store) = db(&app) else {
         return reply(StatusCode::NOT_FOUND, ());
     };
-    let Some(token) = crate::bearer(&headers).and_then(decode_token) else {
+    let Ok(key) = session_key(&headers) else {
         return reply(StatusCode::UNAUTHORIZED, ());
     };
-    let key: [u8; 32] = Sha256::digest(token).into();
     if let Ok(mut sessions) = store.inner.sessions.lock() {
         sessions.remove(&key);
     }
@@ -1453,6 +1618,121 @@ mod tests {
         assert!(store.inner.sessions.lock().unwrap().is_empty());
         drop(store);
         fs::remove_file(&p).unwrap();
+    }
+
+    #[test]
+    fn self_password_change_allows_only_one_in_flight_per_account() {
+        let p = path();
+        let store = Store::open(&p).unwrap();
+        {
+            let _first = store.admit_password_change("first").unwrap();
+            assert!(matches!(
+                store.admit_password_change("first"),
+                Err(StatusCode::TOO_MANY_REQUESTS)
+            ));
+            let _second = store.admit_password_change("second").unwrap();
+        }
+        assert!(store.admit_password_change("first").is_ok());
+        drop(store);
+        fs::remove_file(&p).unwrap();
+        #[cfg(target_os = "macos")]
+        {
+            let mut lock_path = p.into_os_string();
+            lock_path.push(".lock");
+            fs::remove_file(lock_path).unwrap();
+        }
+    }
+
+    #[test]
+    fn self_password_change_rechecks_account_and_session_at_commit() {
+        for (case, change, expected) in [
+            (
+                "reset",
+                "UPDATE operators SET password_hash='reset'",
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                "demoted",
+                "UPDATE operators SET role='viewer'",
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                "disabled",
+                "UPDATE operators SET enabled=0",
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                "suspended",
+                "INSERT INTO suspended_identities VALUES('operator','caller')",
+                StatusCode::FORBIDDEN,
+            ),
+            ("logged out", "", StatusCode::UNAUTHORIZED),
+            ("expired", "", StatusCode::UNAUTHORIZED),
+        ] {
+            let p = path();
+            let store = Store::open(&p).unwrap();
+            let key = [1; 32];
+            let old = {
+                let db = store.connection().unwrap();
+                db.execute(
+                    "INSERT INTO operators VALUES('caller','checked','operator',1)",
+                    [],
+                )
+                .unwrap();
+                account_snapshot(&db, "caller").unwrap().unwrap()
+            };
+            let mut caller = Session {
+                username: "caller".into(),
+                role: Role::Operator,
+                expires: Instant::now() + SESSION_TTL,
+                sso_revision: None,
+            };
+            store
+                .inner
+                .sessions
+                .lock()
+                .unwrap()
+                .insert(key, caller.clone());
+            // Inject each change independently after snapshot verification. Account
+            // drift is not concealed by session revocation, or vice versa.
+            match case {
+                "logged out" => {
+                    store.inner.sessions.lock().unwrap().remove(&key);
+                }
+                "expired" => {
+                    caller.expires = Instant::now();
+                    store
+                        .inner
+                        .sessions
+                        .lock()
+                        .unwrap()
+                        .insert(key, caller.clone());
+                }
+                _ => {
+                    store.connection().unwrap().execute(change, []).unwrap();
+                }
+            }
+            let before = account_snapshot(&store.connection().unwrap(), "caller")
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                commit_password_change(&store, &key, &caller, &old, "uncommitted"),
+                Err(expected),
+                "{case}"
+            );
+            let after = account_snapshot(&store.connection().unwrap(), "caller")
+                .unwrap()
+                .unwrap();
+            assert_eq!(after, before, "{case}");
+            drop(store);
+            fs::remove_file(&p).unwrap();
+            #[cfg(target_os = "macos")]
+            {
+                let mut lock_path = p.into_os_string();
+                lock_path.push(".lock");
+                fs::remove_file(lock_path).unwrap();
+            }
+        }
     }
 
     #[test]

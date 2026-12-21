@@ -21,10 +21,16 @@ In a container, mount a dedicated writable state directory and set `GATEWAY_OPER
 ## Operator roles
 
 - **Owner:** Manage accounts and rules, enroll providers, and export audit evidence. Owners also have operator privileges. At least one owner must stay enabled. Keep a second separately controlled owner to avoid an unrecoverable lockout.
-- **Operator:** Issue and revoke workload keys, review approval requests, and accept or reject them. Cannot change accounts or rules.
+- **Operator:** Issue and revoke workload keys, review approval requests, and accept or reject them. Cannot administer accounts or change rules.
 - **Viewer:** Read console inventory and rules. Cannot issue keys, edit rules, view approval request bodies, or manage users.
 
 The UI holds the gateway session token in browser memory. The SSO ingress maintains its own session cookie. A reload or restart requires a new sign-in. Disabling an account, changing its role, or resetting its password invalidates existing sessions for that account. Log out or lock the console when leaving it unattended. Passwords are stored as salted Argon2id verifiers. The persistent database does not store cleartext passwords, upstream credentials, session tokens, or workload keys.
+
+### Change your local password
+
+If you signed in with a local username and password, select **Change password** beside **Sign out**. Enter your current password and confirm the new one. This is available to Owners, Operators, and Viewers for their own enabled, unsuspended account only. A successful change signs you out of all your Gateway sessions, including the one you used to make the change. Sign in again with the new password. It does not change your role or affect workload keys. SSO users change their password with their identity provider; legacy admin keys do not have this control. If you cannot sign in or do not know the current password, ask an Owner to reset it.
+
+For API clients, send `POST /v1/auth/password` on the operator listener with your local session bearer token and a JSON object containing only `current_password` and `new_password`. Use 12–1024 UTF-8 bytes and no CR or LF in the new password so it works in the browser sign-in field. Success is `204 No Content`; obtain a new session with `POST /v1/auth/login`. An invalid or stale session returns `401`, and a wrong current password or ineligible session returns `403`. Password changes are rate-limited per account and bounded in parallel; if the Gateway returns `429`, wait and try again. The password-change response and audit records contain no passwords, verifiers, or bearer tokens.
 
 ## Agent rules
 
