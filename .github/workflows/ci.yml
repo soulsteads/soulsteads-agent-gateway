@@ -32,7 +32,7 @@ jobs:
         continue-on-error: true
         with:
           prefix-key: gateway-test-macos-v2
-          key: native-debug-default-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('Cargo.lock') }}
+          key: native-debug-default-${{ env.RUSTUP_TOOLCHAIN }}
           env-vars: CARGO CC CFLAGS CXX CMAKE RUST ImageOS
           cache-bin: 'false'
           cache-workspace-crates: 'false'
@@ -65,7 +65,7 @@ jobs:
         continue-on-error: true
         with:
           prefix-key: gateway-test-linux-v2
-          key: x86_64-unknown-linux-gnu-debug-default-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('Cargo.lock') }}
+          key: x86_64-unknown-linux-gnu-debug-default-${{ env.RUSTUP_TOOLCHAIN }}
           env-vars: CARGO CC CFLAGS CXX CMAKE RUST ImageOS
           cache-bin: 'false'
           cache-workspace-crates: 'false'
