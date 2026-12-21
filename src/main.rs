@@ -1284,9 +1284,20 @@ fn bootstrap_key(
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
-    if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--version")) {
-        println!("soulsteads-agent-gateway {}", env!("CARGO_PKG_VERSION"));
-        return Ok(());
+    const USAGE: &str = "usage: soulsteads-agent-gateway <config.json>";
+    let config_path = env::args_os().nth(1);
+    match config_path.as_deref().and_then(std::ffi::OsStr::to_str) {
+        Some("-h" | "--help") => {
+            println!(
+                "{USAGE}\n       soulsteads-agent-gateway --version\n       soulsteads-agent-gateway -h | --help"
+            );
+            return Ok(());
+        }
+        Some("--version") => {
+            println!("soulsteads-agent-gateway {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        _ => {}
     }
     use tracing_subscriber::{
         Layer, filter::Targets, layer::SubscriberExt, util::SubscriberInitExt,
@@ -1302,9 +1313,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 .with_filter(filter),
         )
         .init();
-    let config_path = env::args_os()
-        .nth(1)
-        .ok_or("usage: soulsteads-agent-gateway <config.json>")?;
+    let config_path = config_path.ok_or(USAGE)?;
     let config: Config = serde_json::from_reader(std::fs::File::open(config_path)?)?;
     let admin = bootstrap_key(
         env::var_os("GATEWAY_ADMIN_KEY"),
