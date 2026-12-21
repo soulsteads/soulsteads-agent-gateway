@@ -997,7 +997,7 @@ mod tests {
         let browser_config = dir.join("browser.json");
         std::fs::write(
             &browser_config,
-            json!({"workloads":{"worker":{"site_id":"fixture","worker_socket":worker_socket}}})
+            json!({"workloads":{"worker":{"site_id":"fixture","worker_socket":worker_socket,"inspect_only":true}}})
                 .to_string(),
         )
         .unwrap();
@@ -1130,13 +1130,14 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{body}");
-        assert!(
-            sse_json(&body)["result"]["tools"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|tool| tool["name"] == "open")
-        );
+        let catalog = sse_json(&body);
+        let names: std::collections::BTreeSet<_> = catalog["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["close", "open", "snapshot"].into_iter().collect());
         let (status, body) = mcp(&workload, &origin, json!({"jsonrpc":"2.0","id":33,"method":"tools/call","params":{"name":"open","arguments":{"site_id":"not-configured"}}})).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(worker_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
@@ -1147,6 +1148,18 @@ mod tests {
             serde_json::from_str(opened["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
         let browser_id = open_data["browser_id"].as_str().unwrap();
         assert_eq!(open_data["text"], "fixture page");
+        for (name, arguments) in [
+            ("click", json!({"browser_id":browser_id,"element_ref":"x"})),
+            (
+                "type",
+                json!({"browser_id":browser_id,"element_ref":"x","text":"sample"}),
+            ),
+        ] {
+            let (status, body) = mcp(&workload, &origin, json!({"jsonrpc":"2.0","id":40,"method":"tools/call","params":{"name":name,"arguments":arguments}})).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(sse_json(&body)["error"]["code"], -32600, "{body}");
+        }
+        assert_eq!(worker_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
         let (status, body) = mcp(
             &legacy,
             &origin,

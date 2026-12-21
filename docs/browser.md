@@ -8,9 +8,9 @@ Gateway Browser runs a separate, temporary Chromium browser for each configured 
 
 This preview is for an isolated, controlled test site. Browser access is off by default and separate from ordinary HTTP route grants. On the workload mTLS listener, an authenticated workload mapped in the browser configuration can request access; an owner must approve its exact certificate and site before it can discover or call browser tools. The operator and non-TLS listeners do not provide browser tools. The worker's Unix socket is private to the trusted local components, never mounted into an agent workload.
 
-A worker is configured for one fixed HTTPS start page. Its application restrictions are guardrails, not network containment or proof that a click is harmless. Use a sandboxed Chromium process **and** independent, default-deny egress policy. An agent or page may still interact with the allowed site; do not use a live account with write privileges. Application guardrails do not replace site-side authorization.
+The default Playwright worker is configured for one fixed HTTPS start page. For a local workspace report instead, use the [Agent Computer worker](#inspect-an-agent-computer-workspace-page). Its application restrictions are guardrails, not network containment or proof that a click is harmless. Use a sandboxed Chromium process **and** independent, default-deny egress policy. An agent or page may still interact with the allowed site; do not use a live account with write privileges. Application guardrails do not replace site-side authorization.
 
-Interactive Chromium is for public or synthetic site content only. It does not support entering real credentials, operator takeover, or persistent browser profiles. A separate signed-in mode exposes one named, read-only web operation through the same MCP endpoint. A real agent client must support Streamable HTTP with client TLS credentials or use a separately qualified transport that maintains the same mTLS boundary.
+The default interactive Playwright worker is for public or synthetic site content only. It does not support entering real credentials, operator takeover, or persistent browser profiles. A separate signed-in mode exposes one named, read-only web operation through the same MCP endpoint. A real agent client must support Streamable HTTP with client TLS credentials or use a separately qualified transport that maintains the same mTLS boundary.
 
 ## Configure the test deployment
 
@@ -39,6 +39,58 @@ Interactive Chromium is for public or synthetic site content only. It does not s
 3. On the same owner endpoint, submit `{"decision":"revoke","revision":2}` with the current revision. Revocation waits for an admitted browser operation to release its bounded Gateway call and prevents subsequent browser calls. It does not terminate the worker; shut down the isolated worker separately if immediate process or browser-context teardown is required. A fresh approval does not restore an old browser handle.
 
 The pending requests and grants survive a Gateway restart; browser handles do not. Requests and grants are checked against the current workload identity and site when used. Do not edit the SQLite tables directly.
+
+## Inspect an Agent Computer workspace page
+
+Use this optional worker when the agent needs to check a local report in an
+isolated [Agent Computer workspace](https://github.com/soulsteads/soulsteads-agent-computer).
+Gateway remains the approval boundary; Agent Computer runs and owns Chromium.
+Neither product is required to run the other.
+
+1. On a Linux host, start one dedicated rootless Agent Computer workspace
+   containing sandboxed Chromium and one approved HTML file at its root. Use
+   trusted content, no live account, no credentials, and no network access.
+   Keep the workspace dedicated to this workload and do not reuse a personal
+   Chromium profile. Use an Agent Computer version that negotiates MCP
+   `2025-11-25` and provides `browser_open`, `browser_inspect`, and `browser_close`.
+2. As the trusted user that operates both services, provision a private socket
+   directory (mode 0700). The socket must not be accessible to the agent.
+   Run the worker from a trusted checkout alongside the Gateway process:
+
+   ```sh
+   python3 -B scripts/agent-computer-browser-worker.py \
+     --socket /absolute/private/worker.sock \
+     --computer /absolute/path/to/agent-computer \
+     --workspace quarterly-report --page report.html
+   ```
+
+   For the same-browser viewer on rootless Podman, append
+   `--viewer-key /absolute/private/new-viewer.key`. The key file must not exist
+   when the worker starts Agent Computer. After the first `open`, use the
+   operator-only loopback URL printed by Agent Computer and read the key from
+   that private file. Taking control pauses Gateway inspection until handback.
+   Do not expose the viewer, the key, or the worker socket to the agent.
+3. Set `GATEWAY_BROWSER_CONFIG` as in the standard browser setup, with a
+   dedicated site ID and `inspect_only: true`:
+
+   ```json
+   {"workloads":{"report-reader":{"site_id":"quarterly-report","worker_socket":"/absolute/private/worker.sock","inspect_only":true}}}
+   ```
+
+   Then [approve the workload certificate](#approve-and-revoke-access).
+   Its catalog contains only `open`, `snapshot`, and `close`. Snapshots return
+   the bounded accessibility names of the configured local page. There are
+   no element refs, agent-driven clicks, typing, screenshots, arbitrary
+   navigation, shell tools, or public web access through this worker. An
+   operator who has taken control should return to the configured page
+   before handing the browser back.
+
+The worker and its browser stay on the Agent Computer host. If a Gateway
+restart or revocation invalidates the handle, stop the private worker before
+giving another grant access to that slot. If a worker times out or loses the
+MCP connection, inspect it and restart it as the operator rather than
+automatically retrying an open. The Gateway's existing bounded call deadline
+still applies, including on a cold Chromium start.
 
 ## Configure a signed-in read
 

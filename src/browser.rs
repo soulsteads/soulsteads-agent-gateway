@@ -43,6 +43,20 @@ struct Workload {
     site_id: String,
     worker_socket: Option<PathBuf>,
     signed_in_read: Option<String>,
+    #[serde(default)]
+    inspect_only: bool,
+}
+
+impl Workload {
+    fn permits_tool(&self, tool: &str) -> bool {
+        if self.signed_in_read.is_some() {
+            tool == "signed_in_read"
+        } else if self.inspect_only {
+            matches!(tool, "open" | "snapshot" | "close")
+        } else {
+            matches!(tool, "open" | "snapshot" | "click" | "type" | "close")
+        }
+    }
 }
 
 fn deserialize_site_id<'de, D: serde::Deserializer<'de>>(de: D) -> Result<String, D::Error> {
@@ -337,7 +351,7 @@ impl BrowserConfig {
                 .values()
                 .any(|w| match (&w.worker_socket, &w.signed_in_read) {
                     (Some(socket), None) => !socket.is_absolute(),
-                    (None, Some(route)) => !crate::valid_name(route),
+                    (None, Some(route)) => w.inspect_only || !crate::valid_name(route),
                     _ => true,
                 })
             || {
@@ -504,6 +518,7 @@ impl Tools {
                     site_id: String::new(),
                     worker_socket: Some(binding.socket),
                     signed_in_read: None,
+                    inspect_only: false,
                 },
                 WorkerRequest {
                     op: WorkerOp::Snapshot,
@@ -539,6 +554,7 @@ impl Tools {
                     site_id: String::new(),
                     worker_socket: Some(binding.socket),
                     signed_in_read: None,
+                    inspect_only: false,
                 },
                 WorkerRequest {
                     op: WorkerOp::Click,
@@ -580,6 +596,7 @@ impl Tools {
                     site_id: String::new(),
                     worker_socket: Some(binding.socket),
                     signed_in_read: None,
+                    inspect_only: false,
                 },
                 WorkerRequest {
                     op: WorkerOp::Type,
@@ -614,6 +631,7 @@ impl Tools {
                     site_id: String::new(),
                     worker_socket: Some(binding.socket),
                     signed_in_read: None,
+                    inspect_only: false,
                 },
                 WorkerRequest {
                     op: WorkerOp::Close,
@@ -641,15 +659,13 @@ impl ServerHandler for Tools {
         ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
         let identity = caller(&ctx)?;
-        let signed_in = self
+        let workload = self
             .service
             .config
             .workloads
             .get(identity.agent.as_ref())
-            .ok_or_else(denied)?
-            .signed_in_read
-            .is_some();
-        if (request.name == "signed_in_read") != signed_in {
+            .ok_or_else(denied)?;
+        if !workload.permits_tool(&request.name) {
             return Err(denied());
         }
         let call = rmcp::handler::server::tool::ToolCallContext::new(self, request, ctx);
@@ -661,19 +677,17 @@ impl ServerHandler for Tools {
         ctx: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, McpError> {
         let identity = caller(&ctx)?;
-        let signed_in = self
+        let workload = self
             .service
             .config
             .workloads
             .get(identity.agent.as_ref())
-            .ok_or_else(denied)?
-            .signed_in_read
-            .is_some();
+            .ok_or_else(denied)?;
         let tools = self
             .tool_router
             .list_all()
             .into_iter()
-            .filter(|tool| (tool.name == "signed_in_read") == signed_in)
+            .filter(|tool| workload.permits_tool(&tool.name))
             .collect();
         Ok(ListToolsResult {
             tools,
@@ -782,6 +796,33 @@ mod tests {
         assert!(serde_json::from_value::<BrowserConfig>(json!({"workloads":{"agent":{"site_id":"https://example.test","worker_socket":"/run/worker.sock"}}})).is_err());
     }
 
+    #[test]
+    fn inspect_only_hides_and_rejects_interactive_tools() {
+        let config: BrowserConfig = serde_json::from_value(json!({"workloads": {
+            "computer": {"site_id":"report","worker_socket":"/run/computer.sock","inspect_only":true},
+            "interactive": {"site_id":"fixture","worker_socket":"/run/fixture.sock"},
+            "signed-in": {"site_id":"private","signed_in_read":"read-status"}
+        }})).unwrap();
+        let inspect = &config.workloads["computer"];
+        let interactive = &config.workloads["interactive"];
+        let signed_in = &config.workloads["signed-in"];
+        for tool in ["open", "snapshot", "close"] {
+            assert!(inspect.permits_tool(tool));
+            assert!(interactive.permits_tool(tool));
+            assert!(!signed_in.permits_tool(tool));
+        }
+        for tool in ["click", "type"] {
+            assert!(!inspect.permits_tool(tool));
+            assert!(interactive.permits_tool(tool));
+            assert!(!signed_in.permits_tool(tool));
+        }
+        for tool in ["signed_in_read", "guest_run", "browser_navigate"] {
+            assert!(!inspect.permits_tool(tool));
+            assert!(!interactive.permits_tool(tool));
+        }
+        assert!(signed_in.permits_tool("signed_in_read"));
+    }
+
     #[tokio::test]
     async fn worker_control_uses_the_fixed_unix_http_protocol() {
         let socket =
@@ -826,6 +867,7 @@ mod tests {
                     site_id: "pinned".into(),
                     worker_socket: Some(socket.clone()),
                     signed_in_read: None,
+                    inspect_only: false,
                 },
                 WorkerRequest {
                     op: WorkerOp::Click,

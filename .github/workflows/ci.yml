@@ -82,6 +82,7 @@ jobs:
         run: |
           python3 -B -m unittest discover -s plugins/bitwarden -p 'test_*.py' -v
           python3 -B -m unittest discover -s scripts -p 'test_recovery.py' -v
+          python3 -B -m unittest discover -s scripts -p 'test_agent_computer_browser_worker.py' -v
       - name: Test systemd installer
         run: bash scripts/test-install-service.sh target/debug/soulsteads-agent-gateway
       - name: Test audit export and recovery
