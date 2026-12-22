@@ -61,6 +61,14 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
+      - name: Install the published release through the README entry point
+        shell: bash
+        run: |
+          qa_home=$(mktemp -d "$RUNNER_TEMP/agent-gateway-release-install.XXXXXXXX")
+          trap 'rm -rf -- "$qa_home"' EXIT
+          cat install.sh | env HOME="$qa_home" TMPDIR="$qa_home" XDG_CONFIG_HOME="$qa_home/.config" XDG_DATA_HOME="$qa_home/.local/share" SOULSTEADS_BIN_DIR="$qa_home/.local/bin" bash
+          test -x "$qa_home/.local/bin/soulsteads-agent-gateway"
+          "$qa_home/.local/bin/soulsteads-agent-gateway" --version | grep -F '0.2.0'
       - name: Install Rust toolchain
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt --component clippy
       - name: Cache compiled Rust dependencies
