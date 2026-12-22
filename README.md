@@ -2,7 +2,7 @@
 
 ![Agent Gateway — Decide what gets through.](assets/masthead.svg)
 
-**[Quick start](#try-it) · [Deployment](docs/containers.md) · [Operator guide](docs/operator-console.md) · [Qualification results](docs/qualification.md) · [All guides](docs/guide.md)**
+**[Quick start](#install-gateway) · [Deployment](docs/containers.md) · [Operator guide](docs/operator-console.md) · [Qualification results](docs/qualification.md) · [All guides](docs/guide.md)**
 
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
 [![GitHub Actions checks](https://github.com/soulsteads/soulsteads-agent-gateway/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/soulsteads/soulsteads-agent-gateway/actions/workflows/ci.yml)
@@ -34,6 +34,8 @@ See which operations a workload can run and where a human must approve. This des
 **Return only what the agent needs.** If a job only needs a build’s status, an operator can configure the response to expose that field instead of handing over the full provider response.
 
 Gateway controls outside service actions; [Model Router](https://github.com/soulsteads/soulsteads-model-router) routes requests to model servers. Neither requires the other.
+
+<a name="try-it"></a>
 
 ## Install Gateway
 

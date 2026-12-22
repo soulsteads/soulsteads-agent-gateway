@@ -1,6 +1,6 @@
 # Agent Gateway guides
 
-**[Agent Gateway](../README.md)**  /  [Start here](../README.md#try-it)
+**[Agent Gateway](../README.md)**  /  [Start here](../README.md#install-gateway)
 
 ## Configure the console and protect access
 
