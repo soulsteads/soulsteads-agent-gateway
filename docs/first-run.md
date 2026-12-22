@@ -39,7 +39,7 @@ Both use your existing policy and publish a loopback-only console. If port 8080 
 1. Open [your local Gateway console](http://127.0.0.1:8081/console). On first start, open the **bootstrap key file** privately and paste its contents into **Bootstrap key**:
    - Linux: `${XDG_CONFIG_HOME:-$HOME/.config}/soulsteads-agent-gateway/bootstrap-key`.
    - macOS: `~/Library/Application Support/Soulsteads Gateway/bootstrap-key`.
-2. Choose a username and password and select **Create owner**. Later sign-ins use that username and password, not the bootstrap key.
+2. Choose a username and password and select **Create owner account**. Later sign-ins use that username and password, not the bootstrap key.
 3. In the Dashboard, select your agent and verify you see only the operations you assigned. Then [issue a workload key](operator-console.md) for that agent when you're ready to connect it.
 
 No sample operations, provider credentials, or agent keys are installed by default. The console only listens on this machine; see [deployment options](containers.md) for remote or isolated workloads.

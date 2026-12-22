@@ -36,10 +36,10 @@ Run from the checkout on Linux with systemd 247 or newer, Bash, OpenSSL, and the
 scripts/install-service.sh --user install
 ```
 
-For a machine-managed installation, run the script with administrator privileges. When installing from source, the installer builds as the invoking user when invoked through sudo.
+For a machine-managed installation, first save your private policy at `/etc/soulsteads-agent-gateway/gateway.json`. Run the script with administrator privileges and pass the absolute path to a trusted executable. If building from source, build it separately as your normal user.
 
 ```sh
-sudo scripts/install-service.sh --system install
+sudo scripts/install-service.sh --system install /absolute/path/to/soulsteads-agent-gateway
 ```
 
 | | User service | System service |
@@ -63,6 +63,8 @@ sudo cat -- /etc/soulsteads-agent-gateway/bootstrap-key
 ```
 
 After you create the owner, sign in with the owner account. The bootstrap key applies only to first-time setup. A later installer run keeps the key and the existing account database.
+
+<a name="complete-a-first-request"></a>
 
 ## Optional developer policy check
 
