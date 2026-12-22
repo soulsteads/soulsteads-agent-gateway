@@ -37,7 +37,7 @@ Gateway controls outside service actions; [Model Router](https://github.com/soul
 
 ## Try it
 
-[Start the private console](docs/service.md) and inspect the example operations. For an isolated workload, follow the [restricted deployment guide](docs/containers.md#restricted-docker-deployment).
+[Try the private console in your terminal](docs/first-run.md). Create a local owner and see the demo policy without a provider account or a background service. To keep it running later, see the [service guide](docs/service.md).
 
 <a name="what-you-can-control"></a><a name="native-package-candidate-status"></a><a name="native-packages"></a>
 [Access controls and smoke checks](docs/setup-and-verification.md) · [Native packages](docs/native-releases.md) · [Contributing](CONTRIBUTING.md)

@@ -2,6 +2,8 @@
 
 **[Agent Gateway](../README.md)**  /  [All guides](guide.md)
 
+If you just want to try the console, use the [local foreground walkthrough](first-run.md). No service is installed.
+
 ## macOS LaunchAgent
 
 From a source checkout, build and install the binary at a stable path, then
