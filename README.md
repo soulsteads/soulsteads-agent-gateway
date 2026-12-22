@@ -35,9 +35,21 @@ See which operations a workload can run and where a human must approve. This des
 
 Gateway controls outside service actions; [Model Router](https://github.com/soulsteads/soulsteads-model-router) routes requests to model servers. Neither requires the other.
 
-## Try it
+## Install Gateway
 
-[Try the private console in your terminal](docs/first-run.md). Create a local owner and see the demo policy without a provider account or a background service. To keep it running later, see the [service guide](docs/service.md).
+**Bash**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads/main/install.sh -o soulsteads-install.sh && bash soulsteads-install.sh gateway
+```
+
+**Homebrew** (with the [Soulsteads tap](https://github.com/soulsteads/soulsteads/blob/main/docs/HOMEBREW.md))
+
+```bash
+brew install soulsteads/tools/soulsteads-agent-gateway
+```
+
+Both install the released CLI without cloning the repo. Next, [set up your policy and create an owner account](docs/first-run.md). Your configuration and accounts stay on disk across restarts.
 
 <a name="what-you-can-control"></a><a name="native-package-candidate-status"></a><a name="native-packages"></a>
 [Access controls and smoke checks](docs/setup-and-verification.md) · [Native packages](docs/native-releases.md) · [Contributing](CONTRIBUTING.md)

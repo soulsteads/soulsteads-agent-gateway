@@ -2,7 +2,7 @@
 
 **[Agent Gateway](../README.md)**  /  [All guides](guide.md)
 
-If you just want to try the console, use the [local foreground walkthrough](first-run.md). No service is installed.
+Set up your real policy and operator account with the [released install guide](first-run.md) first. The service installer examples below can seed sample operations if no policy exists; do not use that sample as your deployment policy.
 
 ## macOS LaunchAgent
 

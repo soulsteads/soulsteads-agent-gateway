@@ -1,10 +1,14 @@
-# Try Agent Gateway locally
+# Install Agent Gateway
 
-Install a released Gateway with the [shared Bash installer](https://github.com/soulsteads/soulsteads/blob/main/RELEASES.md#bash-installer) (choose `gateway`) or the [native package guide](native-releases.md). You don't need a checkout, a background service, or a provider account. This demo uses Bash, curl, and OpenSSL, and listens only on your computer.
+[Install the released Gateway](../README.md#install-gateway) with Bash, Homebrew, or a [native package](native-releases.md). The startup commands below use Bash and OpenSSL. They keep your policy and operator accounts on disk and do not install a background service.
 
-## Start the console
+## Define what your agent may do
 
-If you unpacked a release without installing it, set `gateway` below to its absolute executable path instead.
+Before starting, save your policy as `${XDG_CONFIG_HOME:-$HOME/.config}/soulsteads-agent-gateway/gateway.json`. Gateway requires at least one operation and one agent. In `routes`, give the operation a name and its fixed `method` and `url`. In `agents`, list the operation name under the agent allowed to use it. The [policy reference](gateway-reference.md#run-locally) shows the format. Start with a read your agent actually needs. Only add provider credentials if your operation requires them, using the [credential guide](provider-custody.md); don't paste credentials into the operation URL.
+
+## Start your Gateway
+
+Run this in a terminal on the machine that will host Gateway. If you unpacked a native archive, use its executable's absolute path for `gateway` below.
 
 ```bash
 (
@@ -15,32 +19,43 @@ If you unpacked a release without installing it, set `gateway` below to its abso
     exit 1
   }
   umask 077
-  demo=$(mktemp -d "${TMPDIR:-/tmp}/soulsteads-gateway.XXXXXX")
-  curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-gateway/v0.2.0/gateway.example.json \
-    -o "$demo/gateway.json"
-  openssl rand -hex 32 >"$demo/bootstrap-key"
+  config="${XDG_CONFIG_HOME:-$HOME/.config}/soulsteads-agent-gateway"
+  state="${XDG_STATE_HOME:-$HOME/.local/state}/soulsteads-agent-gateway"
+  mkdir -p -- "$config" "$state"
+  if [[ ! -f "$config/gateway.json" || -L "$config/gateway.json" || ! -O "$config/gateway.json" ]]; then
+    printf 'Save your Gateway policy in an owned regular file at %s/gateway.json before starting.\n' "$config" >&2
+    exit 1
+  fi
+  if [[ ! -e "$config/bootstrap-key" ]]; then
+    key_tmp=$(mktemp "$config/.bootstrap.XXXXXXXX")
+    trap 'rm -f -- "$key_tmp"' EXIT
+    openssl rand -hex 32 >"$key_tmp"
+    ln -- "$key_tmp" "$config/bootstrap-key"
+    rm -f -- "$key_tmp"
+    trap - EXIT
+  fi
 
   printf 'Console after startup: http://127.0.0.1:8081/console\n'
-  printf 'One-time bootstrap key file: %s/bootstrap-key\n' "$demo"
+  printf 'One-time bootstrap key file: %s/bootstrap-key\n' "$config"
   printf 'Press Ctrl+C here to stop.\n'
   exec env -i PATH="$PATH" HOME="$HOME" \
     GATEWAY_ADMIN_BIND=127.0.0.1:8081 GATEWAY_AGENT_BIND=127.0.0.1:8080 \
-    GATEWAY_ADMIN_KEY_FILE="$demo/bootstrap-key" \
-    GATEWAY_OPERATOR_DB="$demo/operator.sqlite3" \
-    "$gateway" "$demo/gateway.json"
+    GATEWAY_ADMIN_KEY_FILE="$config/bootstrap-key" \
+    GATEWAY_OPERATOR_DB="$state/operator.sqlite3" \
+    "$gateway" "$config/gateway.json"
 )
 ```
 
-If you see an address-in-use error, stop the demo and free ports 8080 and 8081 before trying again. Do not turn off an existing Gateway just to try the demo.
+If port 8080 or 8081 is already in use, check whether you already have a Gateway running. Don't stop a different service just to free a port.
 
-## Create an owner and see what it can do
+## Make it yours
 
-1. Once Gateway is listening, open [the local console](http://127.0.0.1:8081/console). Open the printed **bootstrap key file** locally and paste its contents into **Bootstrap key**. Do not share the key.
-2. Choose a username and password and select **Create owner**. For later sign-ins, use that username and password, not the bootstrap key.
-3. On **Dashboard**, find `demo-reader` and its `rust-repo` operation. This demo gives that workload one fixed, read-only operation; seeing it listed confirms the console loaded the policy. No request to GitHub is made by inspecting the policy.
+1. Open [your local Gateway console](http://127.0.0.1:8081/console). On first start, open the printed **bootstrap key file** privately and paste its contents into **Bootstrap key**.
+2. Choose a username and password and select **Create owner**. Later sign-ins use that username and password, not the bootstrap key.
+3. In the Dashboard, select your agent and verify you see only the operations you assigned. Then [issue a workload key](operator-console.md) for that agent when you're ready to connect it.
 
-If you want to try sending the read, follow the [first request](service.md#complete-a-first-request) section. It uses the same ports and requires outbound HTTPS to GitHub. The workload key you issue there is separate from the one-time bootstrap key.
+No sample operations, provider credentials, or agent keys are installed by default. The console only listens on this machine; see [deployment options](containers.md) for remote or isolated workloads.
 
-## Stop or keep it running
+## Stop or restart
 
-Press **Ctrl+C** in the terminal that started Gateway. The demo files stay in the printed temporary directory; remove that directory after stopping if you don't need it. The [service guide](service.md) is the separate, optional next step for a Gateway you want to keep running.
+Press **Ctrl+C** to stop Gateway. Run the same startup commands to restart. They preserve your policy, bootstrap key, and operator database. If you want it to start in the background, see the [service guide](service.md).
