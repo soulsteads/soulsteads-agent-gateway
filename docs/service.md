@@ -2,12 +2,12 @@
 
 **[Agent Gateway](../README.md)**  /  [All guides](guide.md)
 
-Set up your real policy and operator account with the [released install guide](first-run.md) first. The service installer examples below can seed sample operations if no policy exists; do not use that sample as your deployment policy.
+Use the [released install guide](first-run.md) for the normal no-checkout user-service setup. Both installers require your own policy and leave existing configuration and operator state intact.
 
 ## macOS LaunchAgent
 
 From a source checkout, build and install the binary at a stable path, then
-prepare and load a loopback-only per-user demo from a logged-in session.
+prepare and load a loopback-only per-user service from a logged-in session. Save your policy to `~/Library/Application Support/Soulsteads Gateway/gateway.json` first (directory mode 0700, file mode 0600).
 
 ```sh
 cargo install --locked --path .
@@ -26,11 +26,11 @@ a LaunchAgent. To stop the service, use
 
 ## Linux systemd
 
-The installer starts a managed gateway with a local operator console and two public, read-only GitHub demo operations. It installs a private bootstrap credential and stores operator accounts, policy revisions, and audit history in SQLite. Choose a user service for an individual trial. Use a system service when a machine administrator should manage its lifetime and files.
+The installer starts the configured gateway with a local operator console. It does not add sample operations. It installs a private bootstrap credential and stores operator accounts, policy revisions, and audit history in SQLite. Choose a user service for an individual trial. Use a system service when a machine administrator should manage its lifetime and files.
 
 ## Start the service
 
-Run from the checkout on Linux with systemd 247 or newer, Bash, OpenSSL, and the standard Linux file utilities. The user installer needs a running user manager. If you have a verified executable, pass its path. Otherwise the installer looks for a release executable in the checkout or on your PATH, then tries a locked release build with Cargo.
+Run from the checkout on Linux with systemd 247 or newer, Bash, OpenSSL, and the standard Linux file utilities. The user installer needs a running user manager. If you have a verified executable, pass its path. Otherwise it looks for the installed command on PATH. Save your own policy in the configuration directory before installing.
 
 ```sh
 scripts/install-service.sh --user install
@@ -64,9 +64,9 @@ sudo cat -- /etc/soulsteads-agent-gateway/bootstrap-key
 
 After you create the owner, sign in with the owner account. The bootstrap key applies only to first-time setup. A later installer run keeps the key and the existing account database.
 
-## Complete a first request
+## Optional developer policy check
 
-Open **Workload keys** in the console. Select **demo-reader**, select **rust-repo**, issue a key, and copy it. In a Bash terminal, enter the key at the hidden prompt. Set the port to `9080` for the system service.
+Only for a test installation that explicitly uses the example GitHub policy: open **Workload keys**, select **demo-reader** and **rust-repo**, issue a key, and copy it. In a Bash terminal, enter the key at the hidden prompt. Set the port to `9080` for the system service.
 
 ```sh
 gateway_port=8080
@@ -91,8 +91,8 @@ A successful response describes the public `rust-lang/rust` repository. The mach
 
 ## Prepare a team deployment
 
-The installer sets up a local demo. Keep the operator listener on loopback and use the private socket with an explicitly trusted ingress. Keep workloads in an independently restricted network namespace, configure a dedicated workload CA and mTLS listener, and assign each workload only its required routes. Use scoped custody and managed operator authentication before enabling production. [Restricted deployment](containers.md#restricted-docker-deployment) · [Operator SSO](operator-console.md#operator-sso)
+The installer sets up a local service using your policy. Keep the operator listener on loopback and use the private socket with an explicitly trusted ingress. Keep workloads in an independently restricted network namespace, configure a dedicated workload CA and mTLS listener, and assign each workload only its required routes. Use scoped custody and managed operator authentication before enabling production. [Restricted deployment](containers.md#restricted-docker-deployment) · [Operator SSO](operator-console.md#operator-sso)
 
-Use a systemd drop-in for deployment-specific changes. The demo clears inherited TLS and SSO variables so installation consistently opens the local console. A deliberate deployment override can clear the unit’s `UnsetEnvironment` list and specify the exact TLS and SSO inputs. Keep the bootstrap secret in a systemd credential file. Confirm filesystem permissions and service sandbox access for CA bundles, plugin sockets, and other trusted dependencies in the final deployment.
+Use a systemd drop-in for deployment-specific changes. The local unit clears inherited TLS and SSO variables so installation consistently opens the local console. A deliberate deployment override can clear the unit’s `UnsetEnvironment` list and specify the exact TLS and SSO inputs. Keep the bootstrap secret in a systemd credential file. Confirm filesystem permissions and service sandbox access for CA bundles, plugin sockets, and other trusted dependencies in the final deployment.
 
 Run `scripts/test-install-service.sh target/debug/soulsteads-agent-gateway` after building to check both lifecycle scripts and unit syntax without touching installed services. Add `--live` with an available user manager and GitHub HTTPS access to verify startup, bootstrap, the private admin socket, and the first demo read using a unique disposable unit.

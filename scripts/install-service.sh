@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
-# Install the local-demo gateway as a regular systemd unit.
+# Install the configured Gateway as a regular systemd unit.
 set -euo pipefail
 umask 077
 
 service=soulsteads-agent-gateway
 marker="# Installed by Soulsteads Agent Gateway's install-service.sh"
-source_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 
 usage() {
     cat >&2 <<'USAGE'
@@ -15,7 +14,7 @@ Usage: install-service.sh --user|--system install|update [BINARY]
        install-service.sh --user|--system uninstall
 
 --user manages your own systemd instance. Run --system as root (for example via sudo).
-Without BINARY, use the release binary in this checkout, find it on PATH, or build it with Cargo.
+Pass the installed Gateway binary, or put it on PATH. Save your private policy before installing.
 Uninstall removes only the managed unit and executable. Configuration and state are preserved.
 Documentation: https://github.com/soulsteads/soulsteads-agent-gateway/blob/main/docs/service.md
 USAGE
@@ -110,25 +109,10 @@ resolve_binary() {
     local supplied=${1:-} found
     if [[ -n $supplied ]]; then
         printf '%s\n' "$supplied"
-    elif [[ -x $source_root/target/release/$service ]]; then
-        printf '%s\n' "$source_root/target/release/$service"
-    elif [[ -x $source_root/$service ]]; then
-        printf '%s\n' "$source_root/$service"
     elif found=$(command -v "$service"); then
         printf '%s\n' "$found"
-    elif [[ -f $source_root/Cargo.toml && $EUID = 0 && -n ${SUDO_USER:-} && $SUDO_USER != root ]]; then
-        # Build the invoking user's source as that user, even when installing a system unit.
-        # shellcheck disable=SC2016 # Expand these variables as the source owner.
-        runuser -u "$SUDO_USER" -- bash -c '
-            export PATH="$HOME/.cargo/bin:$PATH"
-            exec cargo build --manifest-path "$1/Cargo.toml" --target-dir "$1/target" --locked --release
-        ' cargo "$source_root" >&2
-        printf '%s\n' "$source_root/target/release/$service"
-    elif [[ -f $source_root/Cargo.toml && $EUID != 0 ]] && command -v cargo >/dev/null; then
-        cargo build --manifest-path "$source_root/Cargo.toml" --target-dir "$source_root/target" --locked --release >&2
-        printf '%s\n' "$source_root/target/release/$service"
     else
-        fail "Pass a trusted gateway executable, or build with cargo build --release --locked as your source owner."
+        fail "Install the released Gateway first, then pass its executable or put it on PATH."
     fi
 }
 
@@ -138,11 +122,15 @@ secure_file() {
 }
 
 make_config() {
+    [[ -e $config_dir/gateway.json || -L $config_dir/gateway.json ]] ||
+        fail "Save your Gateway policy to $config_dir/gateway.json before installing the service."
+    secure_file "$config_dir/gateway.json"
+    chmod 0600 -- "$config_dir/gateway.json"
+
     if [[ -e $config_dir/bootstrap-key || -L $config_dir/bootstrap-key ]]; then
         secure_file "$config_dir/bootstrap-key"
         chmod 0600 -- "$config_dir/bootstrap-key"
     else
-        # Stage the key before making it visible, so failure never leaves an empty key.
         local key_tmp
         key_tmp=$(mktemp -- "$config_dir/.bootstrap.XXXXXXXX")
         if ! openssl rand -hex 32 >"$key_tmp"; then
@@ -150,11 +138,6 @@ make_config() {
             fail "Could not generate a bootstrap credential."
         fi
         mv -T -- "$key_tmp" "$config_dir/bootstrap-key"
-    fi
-    if [[ -e $config_dir/gateway.json || -L $config_dir/gateway.json ]]; then
-        secure_file "$config_dir/gateway.json"
-    else
-        install -m 0600 -- "$source_root/gateway.example.json" "$config_dir/gateway.json"
     fi
 }
 
@@ -167,8 +150,7 @@ show_next_steps() {
     printf '\nOpen http://127.0.0.1:%s/console on this host.\n' "$admin_port"
     printf 'If the console asks for first-time setup, retrieve the key privately with:\n  %s -- %q\n' \
         "$key_command" "$config_dir/bootstrap-key"
-    printf 'Create your owner and issue a key for demo-reader and rust-repo.\n'
-    printf 'Try the read at http://127.0.0.1:%s/v1/proxy/rust-repo using that workload key.\n' "$agent_port"
+    printf 'Create your owner, then confirm your agent’s assigned operations before issuing a workload key.\n'
     printf 'Service status: %s status %s.service\n' "$manager_name" "$service"
     printf 'Policy: %s/gateway.json\n' "$config_dir"
     printf 'The starter listens only on loopback. For teams and isolated workloads, see docs/service.md and docs/containers.md.\n'

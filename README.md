@@ -49,7 +49,7 @@ curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads/main/install.
 brew install soulsteads/tools/soulsteads-agent-gateway
 ```
 
-Both install the released CLI without cloning the repo. Next, [set up your policy and create an owner account](docs/first-run.md). Your configuration and accounts stay on disk across restarts.
+Both install the released CLI without cloning the repo. Next, [set up your policy, install the user service, and create an owner account](docs/first-run.md). Your configuration and accounts stay on disk across restarts.
 
 <a name="what-you-can-control"></a><a name="native-package-candidate-status"></a><a name="native-packages"></a>
 [Access controls and smoke checks](docs/setup-and-verification.md) · [Native packages](docs/native-releases.md) · [Contributing](CONTRIBUTING.md)

@@ -1,14 +1,55 @@
 # Install Agent Gateway
 
-[Install the released Gateway](../README.md#install-gateway) with Bash, Homebrew, or a [native package](native-releases.md). The startup commands below use Bash and OpenSSL. They keep your policy and operator accounts on disk and do not install a background service.
+[Install the released Gateway](../README.md#install-gateway) with Bash, Homebrew, or a [native package](native-releases.md). Then add your policy and register Gateway under your own account. No checkout or `sudo` is needed.
 
 ## Define what your agent may do
 
-Before starting, save your policy as `${XDG_CONFIG_HOME:-$HOME/.config}/soulsteads-agent-gateway/gateway.json`. Gateway requires at least one operation and one agent. In `routes`, give the operation a name and its fixed `method` and `url`. In `agents`, list the operation name under the agent allowed to use it. The [policy reference](gateway-reference.md#run-locally) shows the format. Start with a read your agent actually needs. Only add provider credentials if your operation requires them, using the [credential guide](provider-custody.md); don't paste credentials into the operation URL.
+Before starting, save your policy as `gateway.json` in your private Gateway directory:
 
-## Start your Gateway
+- Linux: `${XDG_CONFIG_HOME:-$HOME/.config}/soulsteads-agent-gateway/`.
+- macOS: `~/Library/Application Support/Soulsteads Gateway/`.
 
-Run this in a terminal on the machine that will host Gateway. If you unpacked a native archive, use its executable's absolute path for `gateway` below.
+Set the directory to mode 0700 and the policy file to 0600. Gateway requires at least one operation and one agent. In `routes`, give the operation a name and its fixed `method` and `url`. In `agents`, list the operation name under the agent allowed to use it. The [policy reference](gateway-reference.md#run-locally) shows the format. Start with a read your agent actually needs. Only add provider credentials if your operation requires them, using the [credential guide](provider-custody.md); don't paste credentials into the operation URL.
+
+## Start your user service
+
+Use the binary from either Bash or Homebrew. Run these commands in a logged-in session on the machine where you installed Gateway.
+
+**Linux (systemd user session)**
+
+```bash
+export PATH="$HOME/.local/bin:$PATH"
+curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-gateway/main/scripts/install-service.sh -o gateway-service.sh &&
+  bash gateway-service.sh --user install "$(command -v soulsteads-agent-gateway)"
+```
+
+**macOS (LaunchAgent)**
+
+```bash
+export PATH="$HOME/.local/bin:$PATH"
+curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-gateway/main/scripts/install-launch-agent.py -o gateway-service.py &&
+  python3 gateway-service.py "$(command -v soulsteads-agent-gateway)" &&
+  launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/org.soulsteads.agent-gateway.plist"
+```
+
+Both use your existing policy and publish a loopback-only console. If port 8080 or 8081 is already in use, check whether a Gateway is already running. Don't stop a different service to free a port. If you want to run Gateway without registering a service, see the [foreground command](#run-in-the-foreground).
+
+## Make it yours
+
+1. Open [your local Gateway console](http://127.0.0.1:8081/console). On first start, open the printed **bootstrap key file** privately and paste its contents into **Bootstrap key**.
+2. Choose a username and password and select **Create owner**. Later sign-ins use that username and password, not the bootstrap key.
+3. In the Dashboard, select your agent and verify you see only the operations you assigned. Then [issue a workload key](operator-console.md) for that agent when you're ready to connect it.
+
+No sample operations, provider credentials, or agent keys are installed by default. The console only listens on this machine; see [deployment options](containers.md) for remote or isolated workloads.
+
+## Stop or restart
+
+On Linux, use `systemctl --user stop soulsteads-agent-gateway.service` or `systemctl --user restart soulsteads-agent-gateway.service`. On macOS, use `launchctl bootout "gui/$(id -u)/org.soulsteads.agent-gateway"` to stop, or `launchctl kickstart -k "gui/$(id -u)/org.soulsteads.agent-gateway"` to restart a loaded service. To start again after bootout, rerun only the `launchctl bootstrap` command. Your policy, key, and operator database are preserved. See [service maintenance](service.md#maintain-the-service) for data locations and uninstall.
+
+
+## Run in the foreground
+
+If your machine has no user-service manager, use the same installed binary, policy, and private state in a terminal. Do not run the foreground process at the same time as the service. Press **Ctrl+C** to stop it.
 
 ```bash
 (
@@ -21,6 +62,10 @@ Run this in a terminal on the machine that will host Gateway. If you unpacked a 
   umask 077
   config="${XDG_CONFIG_HOME:-$HOME/.config}/soulsteads-agent-gateway"
   state="${XDG_STATE_HOME:-$HOME/.local/state}/soulsteads-agent-gateway"
+  if [[ $(uname -s) = Darwin ]]; then
+    config="$HOME/Library/Application Support/Soulsteads Gateway"
+    state="$config"
+  fi
   mkdir -p -- "$config" "$state"
   if [[ ! -f "$config/gateway.json" || -L "$config/gateway.json" || ! -O "$config/gateway.json" ]]; then
     printf 'Save your Gateway policy in an owned regular file at %s/gateway.json before starting.\n' "$config" >&2
@@ -45,17 +90,3 @@ Run this in a terminal on the machine that will host Gateway. If you unpacked a 
     "$gateway" "$config/gateway.json"
 )
 ```
-
-If port 8080 or 8081 is already in use, check whether you already have a Gateway running. Don't stop a different service just to free a port.
-
-## Make it yours
-
-1. Open [your local Gateway console](http://127.0.0.1:8081/console). On first start, open the printed **bootstrap key file** privately and paste its contents into **Bootstrap key**.
-2. Choose a username and password and select **Create owner**. Later sign-ins use that username and password, not the bootstrap key.
-3. In the Dashboard, select your agent and verify you see only the operations you assigned. Then [issue a workload key](operator-console.md) for that agent when you're ready to connect it.
-
-No sample operations, provider credentials, or agent keys are installed by default. The console only listens on this machine; see [deployment options](containers.md) for remote or isolated workloads.
-
-## Stop or restart
-
-Press **Ctrl+C** to stop Gateway. Run the same startup commands to restart. They preserve your policy, bootstrap key, and operator database. If you want it to start in the background, see the [service guide](service.md).

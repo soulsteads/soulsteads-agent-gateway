@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare a private, loopback-only Gateway demo LaunchAgent on macOS."""
+"""Prepare a private, loopback-only Gateway LaunchAgent on macOS."""
 
 import argparse
 import os
@@ -59,8 +59,13 @@ def install(binary, home, admin_port=8081, agent_port=8080):
     info = unit_dir.lstat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
         raise ValueError(f"expected an owner-controlled LaunchAgents directory at {unit_dir}")
-    sample = Path(__file__).resolve().parents[1] / "gateway.example.json"
-    publish(config, sample.read_bytes(), reuse=True)
+    try:
+        info = config.lstat()
+    except FileNotFoundError:
+        raise ValueError(f"save your Gateway policy at {config} before preparing the LaunchAgent") from None
+    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+            or info.st_uid != os.geteuid() or info.st_mode & 0o077):
+        raise ValueError(f"expected an owner-private regular policy file at {config}")
     publish(bootstrap, (secrets.token_hex(32) + "\n").encode(), reuse=True)
     publish(unit, plistlib.dumps({
         "Label": LABEL,

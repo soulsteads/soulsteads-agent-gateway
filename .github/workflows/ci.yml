@@ -43,6 +43,9 @@ jobs:
       - name: Validate the LaunchAgent against a disposable home
         run: |
           fixture_home="$(mktemp -d /private/tmp/gateway.XXXXXXXX)"
+          state="$fixture_home/Library/Application Support/Soulsteads Gateway"
+          mkdir -m 700 -p "$state"
+          install -m 0600 gateway.example.json "$state/gateway.json"
           HOME="$fixture_home" python3 -B scripts/install-launch-agent.py target/debug/soulsteads-agent-gateway
           plutil -lint "$fixture_home/Library/LaunchAgents/org.soulsteads.agent-gateway.plist"
 

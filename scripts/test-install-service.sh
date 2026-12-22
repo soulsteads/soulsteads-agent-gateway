@@ -72,9 +72,18 @@ fixture_manager() {
 }
 
 for fixture in --user --system; do
-    # manage uses the fixture functions for paths and manager only.
-    (manage "$fixture" install "$candidate" >"$work/onboarding")
     config="$work/$fixture/config"
+    if (manage "$fixture" install "$candidate" >"$work/no-policy" 2>&1); then
+        printf 'Installer unexpectedly accepted missing Gateway policy.\n' >&2
+        exit 1
+    fi
+    grep -Fq 'Save your Gateway policy' "$work/no-policy"
+    [[ ! -e $config/bootstrap-key && ! -e $work/$fixture/running ]]
+    # Supply a policy explicitly; the example is test-only.
+    install -m 0600 "$script_dir/../gateway.example.json" "$config/gateway.json"
+    cp "$config/gateway.json" "$work/supplied-policy"
+    (manage "$fixture" install "$candidate" >"$work/onboarding")
+    cmp "$config/gateway.json" "$work/supplied-policy"
     unit="$work/$fixture/units/$service.service"
     binary="$work/$fixture/bin/$service"
     [[ $(stat -c %a "$config") = 700 && $(stat -c %a "$config/bootstrap-key") = 600 ]]
@@ -84,7 +93,7 @@ for fixture in --user --system; do
         exit 1
     fi
     grep -Fq '/console' "$work/onboarding"
-    grep -Fq 'demo-reader and rust-repo' "$work/onboarding"
+    grep -Fq 'confirm your agent’s assigned operations' "$work/onboarding"
     grep -Fq 'GATEWAY_ADMIN_KEY_FILE=%d/bootstrap-key' "$unit"
     grep -Fq 'RuntimeDirectoryMode=0700' "$unit"
     cp -- "$config/bootstrap-key" "$work/key-before"
