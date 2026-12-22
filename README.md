@@ -40,7 +40,7 @@ Gateway controls outside service actions; [Model Router](https://github.com/soul
 **Bash**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-gateway/main/install.sh | bash
+(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-gateway/main/install.sh | bash)
 ```
 
 **Homebrew** (with the [Soulsteads tap](https://github.com/soulsteads/soulsteads/blob/main/docs/HOMEBREW.md))
