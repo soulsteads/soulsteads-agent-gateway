@@ -99,6 +99,14 @@ jobs:
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
           npm test
+      - name: Verify real owner enrollment and sign-in in Chromium
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --prefix "$RUNNER_TEMP/gateway-browser" --ignore-scripts --no-audit --no-fund playwright@1.66.1
+          export NODE_PATH="$RUNNER_TEMP/gateway-browser/node_modules"
+          export CHROMIUM="$(command -v google-chrome || command -v chromium)"
+          GATEWAY_BIN=target/debug/soulsteads-agent-gateway node tests/owner-browser.cjs
       - name: Test systemd installer
         run: bash scripts/test-install-service.sh target/debug/soulsteads-agent-gateway
       - name: Test audit export and recovery
