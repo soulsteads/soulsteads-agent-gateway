@@ -219,7 +219,16 @@ pub(crate) async fn observe(State(app): State<App>, mut req: Request, next: Next
 #[serde(deny_unknown_fields)]
 struct Page {
     after: Option<i64>,
+    before: Option<i64>,
+    order: Option<Order>,
     limit: Option<usize>,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Order {
+    Asc,
+    Desc,
 }
 #[derive(Serialize)]
 struct Event {
@@ -236,6 +245,8 @@ struct Event {
 struct Events {
     events: Vec<Event>,
     next_after: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_before: Option<i64>,
 }
 
 async fn export(
@@ -249,14 +260,25 @@ async fn export(
     let Some(store) = app.accounts else {
         return error_response(StatusCode::NOT_FOUND);
     };
+    let order = query.order.unwrap_or(Order::Asc);
     let after = query.after.unwrap_or(0);
     let limit = query.limit.unwrap_or(100);
-    if after < 0 || !(1..=500).contains(&limit) {
+    if after < 0
+        || !(1..=500).contains(&limit)
+        || match order {
+            Order::Asc => query.before.is_some(),
+            Order::Desc => query.after.is_some() || query.before.is_some_and(|id| id <= 0),
+        }
+    {
         return error_response(StatusCode::BAD_REQUEST);
     }
+    let cursor = match order {
+        Order::Asc => Some(after),
+        Order::Desc => query.before,
+    };
     let result = tokio::task::spawn_blocking(move || -> Result<Events, StatusCode> {
         let db = store.connection()?;
-        read_events(&db, after, limit).map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
+        read_events(&db, order, cursor, limit).map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
     })
     .await
     .unwrap_or(Err(StatusCode::SERVICE_UNAVAILABLE));
@@ -266,9 +288,28 @@ async fn export(
     }
 }
 
-fn read_events(db: &rusqlite::Connection, after: i64, limit: usize) -> rusqlite::Result<Events> {
-    let mut stmt = db.prepare("SELECT id,timestamp,actor,action,resource,status,request_id,version FROM audit_events WHERE id>? ORDER BY id LIMIT ?")?;
-    let rows = stmt.query_map(params![after, (limit + 1) as i64], |row| {
+fn read_events(
+    db: &rusqlite::Connection,
+    order: Order,
+    cursor: Option<i64>,
+    limit: usize,
+) -> rusqlite::Result<Events> {
+    let (sql, bound) = match (order, cursor) {
+        (Order::Asc, after) => (
+            "SELECT id,timestamp,actor,action,resource,status,request_id,version FROM audit_events WHERE id>? ORDER BY id LIMIT ?",
+            after.unwrap_or(0),
+        ),
+        (Order::Desc, Some(before)) => (
+            "SELECT id,timestamp,actor,action,resource,status,request_id,version FROM audit_events WHERE id<? ORDER BY id DESC LIMIT ?",
+            before,
+        ),
+        (Order::Desc, None) => (
+            "SELECT id,timestamp,actor,action,resource,status,request_id,version FROM audit_events WHERE id>? ORDER BY id DESC LIMIT ?",
+            0,
+        ),
+    };
+    let mut stmt = db.prepare(sql)?;
+    let rows = stmt.query_map(params![bound, (limit + 1) as i64], |row| {
         Ok(Event {
             id: row.get(0)?,
             timestamp: row.get(1)?,
@@ -281,15 +322,73 @@ fn read_events(db: &rusqlite::Connection, after: i64, limit: usize) -> rusqlite:
         })
     })?;
     let mut events = rows.collect::<rusqlite::Result<Vec<_>>>()?;
-    let next_after = if events.len() > limit {
+    let next = if events.len() > limit {
         events.pop();
         events.last().map(|event| event.id)
     } else {
         None
     };
-    Ok(Events { events, next_after })
+    let (next_after, next_before) = match order {
+        Order::Asc => (next, None),
+        Order::Desc => (None, next),
+    };
+    Ok(Events {
+        events,
+        next_after,
+        next_before,
+    })
 }
 
 pub(crate) fn routes() -> Router<App> {
     Router::new().route("/v1/audit", get(export))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn audit_newest_and_export_pages_preserve_order_with_new_activity() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE audit_events (
+                id INTEGER PRIMARY KEY, timestamp INTEGER NOT NULL DEFAULT(unixepoch()),
+                actor TEXT NOT NULL, action TEXT NOT NULL, resource TEXT NOT NULL,
+                status INTEGER NOT NULL, request_id TEXT NOT NULL, version TEXT
+            );
+            WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<146)
+            INSERT INTO audit_events(id,actor,action,resource,status,request_id)
+            SELECT x,'fixture','read','fixture',200,'fixture' FROM n;",
+        )
+        .unwrap();
+
+        let latest = read_events(&db, Order::Desc, None, 100).unwrap();
+        let ids = |page: &Events| page.events.iter().map(|event| event.id).collect::<Vec<_>>();
+        assert_eq!(ids(&latest), (47..=146).rev().collect::<Vec<_>>());
+        assert_eq!(latest.next_before, Some(47));
+        db.execute(
+            "INSERT INTO audit_events(actor,action,resource,status,request_id) VALUES('fixture','read','fixture',200,'new')",
+            [],
+        )
+        .unwrap();
+        let older = read_events(&db, Order::Desc, latest.next_before, 100).unwrap();
+        assert_eq!(ids(&older), (1..=46).rev().collect::<Vec<_>>());
+        assert_eq!(older.next_before, None);
+        let refreshed = read_events(&db, Order::Desc, None, 100).unwrap();
+        assert_eq!(refreshed.events[0].id, 147);
+
+        let first = read_events(&db, Order::Asc, Some(0), 100).unwrap();
+        assert_eq!(ids(&first), (1..=100).collect::<Vec<_>>());
+        assert_eq!(first.next_after, Some(100));
+        assert_eq!(first.next_before, None);
+        let last = read_events(&db, Order::Asc, first.next_after, 100).unwrap();
+        assert_eq!(ids(&last), (101..=147).collect::<Vec<_>>());
+        assert_eq!(last.next_after, None);
+        assert!(
+            serde_json::to_value(first)
+                .unwrap()
+                .get("next_before")
+                .is_none()
+        );
+    }
 }

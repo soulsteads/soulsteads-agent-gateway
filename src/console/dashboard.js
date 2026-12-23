@@ -251,7 +251,12 @@ function renderDashboard(inventory) {
     explorer.append(labels,items);
     if (selected.length>dashboardLimit) {
       const more=dashboardNode('button','secondary','Show more operations');more.type='button';more.id='db-more';
-      more.addEventListener('click',()=>{dashboardLimit+=8;dashboardRedraw('#db-agent');});explorer.append(more);
+      more.addEventListener('click',()=>{
+        const firstNew = dashboardLimit;
+        dashboardLimit += 8;
+        dashboardRedraw();
+        $('dashboard-content').querySelectorAll('.db-rows .db-rule')[firstNew]?.focus();
+      });explorer.append(more);
     }
   } else explorer.append(dashboardNode('p','db-empty',agents.length?'No assigned operations match this decision.':'Configure a workload with at least one named operation to see its rules.'));
   const setup = dashboardWorkloadSetup(inventory);

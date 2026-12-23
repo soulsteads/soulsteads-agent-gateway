@@ -138,7 +138,7 @@
               <div class="actions"><input id="ttl" type="number" required min="1" max="3600" value="300"><button id="issue-button" data-icon="plus" type="submit">Issue key</button></div>
             </form>
             <div id="issued" class="detail" hidden><label for="new-key">New workload key</label><textarea id="new-key" readonly rows="2" spellcheck="false"></textarea><button id="dismiss" type="button" class="secondary">Hide key</button></div>
-            <h3>Active keys</h3><ul class="items" id="key-list"></ul>
+            <h3>Keys at last refresh</h3><p id="key-snapshot"></p><ul class="items" id="key-list"></ul>
             <details id="enrollment-controls" hidden>
               <summary>Workload enrollment</summary>
               <p>Review requests from workloads with a trusted client certificate. Approve only after checking the leaf certificate fingerprint through an independent channel.</p>
@@ -276,7 +276,7 @@
             <button type="button" class="secondary" id="receipts-next" hidden>Load older receipts</button>
           </section>
           <section class="card" id="audit" hidden>
-            <div class="page-heading"><div><h2>Audit log</h2><p>Inspect recorded gateway decisions and export audit evidence.</p></div></div>
+            <div class="page-heading"><div><h2>Audit log</h2><p>Inspect the most recent recorded gateway decisions first, load older events, or export the complete audit history.</p></div></div>
             <div class="actions"><button id="audit-reload" data-icon="refresh" type="button" class="secondary">Reload events</button><button id="audit-export" data-icon="download" type="button" class="secondary">Export JSON Lines</button></div>
             <p id="audit-status" role="status"></p>
             <ul class="items" id="audit-list"></ul>

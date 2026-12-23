@@ -156,7 +156,7 @@ The **Providers** section shows named OAuth connections and web accounts configu
 
 Under **Providers → Credential autofill**, owners can see configured vault-backed operations and their destination host, authentication type, and status. Autofill starts disabled for each operation. Select **Enable autofill** to let the gateway attach the configured vault credential after the operation passes its other controls. Select **Disable autofill** to block further credential use for that operation. The setting survives a restart. Select **Refresh autofill** to reload the current state. If another owner changes the operation while it is open, the console reloads its configuration before it can be changed again.
 
-The **Audit log** lists request intents and outcomes, correlating them by request ID. The JSON Lines export contains the same event metadata and can be downloaded by an owner. Treat exported operator and workload identities as internal records. A status of 0 records intent. If the matching outcome is absent, reconcile the request before retrying it.
+The **Audit log** lists request intents and outcomes, correlating them by request ID. Open or reload the log to see the newest events; use **Load more events** to inspect older pages. The owner’s JSON Lines export still includes the complete journal in ascending event ID order. Treat exported operator and workload identities as internal records. A status of 0 records intent. If the matching outcome is absent, reconcile the request before retrying it.
 
 Keep agent runtimes on an isolated network as described in [container setup](containers.md).
 
@@ -167,6 +167,8 @@ The dashboard counts configured workloads, destinations and operations. Its acce
 For a connected-account operation, **Connection access** shows the separate grant requirement. Owners see how many grants they have saved for the selected workload and operation and can choose **Manage in Connections** to change them. A saved grant does not override a blocked route or replace a workload key. **Saved connection grants unavailable** means the console could not read them, not that no grants exist.
 
 ## Browser qualification
+
+A fast DOM regression uses the shipped console HTML and scripts against synthetic same-origin API responses: run `npm ci --ignore-scripts` and `npm test` in `scripts/console-tests/`. This exercises editor and UI state transitions, but does not qualify the Rust server or a browser's real layout.
 
 The Chromium smoke test starts a gateway on disposable loopback ports, uses a temporary database, simulates trusted ingress assertions, and writes desktop and mobile screenshots. Use a Node.js version with `node:sqlite`, install Playwright and axe-core in a temporary directory, and use a local Chromium binary.
 

@@ -150,6 +150,17 @@ async function loadConnectedAccounts(ctx) {
       const state = !item.active ? 'Disconnected' : configured ? 'Connected' : 'Unavailable · provider setup required';
       return row(`${details.label} · ${item.name}`, `${state} · Connection ID ${item.id}`, controls);
     });
+  if (!providers.length && !result.connections.length) {
+    const guide = element('a', 'Set up connected accounts');
+    guide.href = 'https://github.com/soulsteads/soulsteads-agent-gateway/blob/main/docs/connected-accounts.md';
+    guide.target = '_blank';
+    guide.rel = 'noopener noreferrer';
+    const item = $('connected-account-list').firstElementChild;
+    const details = element('div');
+    details.append(element('strong', 'Provider setup is required.'),
+      element('p', 'Configure a connected-account adapter in the Gateway host configuration, then refresh connections.'), guide);
+    item.replaceChildren(icon('routes'), details);
+  }
   connectedGrantInventory = result.connections;
   updateDashboardConnectionGrants();
 }

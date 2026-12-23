@@ -4,12 +4,13 @@
 
 ## GitHub Actions checks
 
-The [CI workflow](../.github/workflows/ci.yml) runs on pull requests targeting `main`, on pushes to `main`, and on manual dispatch. It has two checks:
+The [CI workflow](../.github/workflows/ci.yml) runs on pull requests targeting `main`, on pushes to `main`, and on manual dispatch. It includes these checks:
 
-- **Rust and fixtures** checks formatting, runs locked Rust tests and Clippy with warnings denied, builds the gateway, and runs the Bitwarden, installer, audit, and recovery checks with disposable state.
+- **Rust and fixtures** checks formatting, runs locked Rust tests and Clippy with warnings denied, builds the gateway, and runs the Bitwarden, installer, audit, recovery and embedded-console DOM checks with disposable state.
+- **macOS native tests** runs locked Rust tests, builds the gateway, tests recovery fixtures and validates the LaunchAgent in a disposable home.
 - **Container smoke** builds the image and runs `bash scripts/package-smoke.sh soulsteads-agent-gateway:ci`. It starts the packaged gateway with no network or host ports, checks the operator console, and verifies that the workload listener rejects unauthenticated access and does not serve the console.
 
-These checks don't use production credentials or publish artifacts. The live provider, local model, and restricted deployment checks below are separate. Once both check names have reported successfully on a pull request, require them on `main` using the repository ruleset.
+These checks don't use production credentials or publish artifacts. The live provider, local model, and restricted deployment checks below are separate. The existence of these workflows does not indicate branch protection is enforcing them. Repository maintainers must deliberately select the stable check names in the ruleset after observing qualifying runs. Verify that the ruleset enforces the selected checks before calling the CI requirement complete.
 
 ## MVP release checks
 
@@ -43,3 +44,21 @@ The release was exercised on Linux with a single managed gateway, disposable ope
 The model smoke requires the configured local inference server. The OpenBao check starts and removes its own TLS fixture. GitHub qualification requires outbound HTTPS from the gateway. Use the production command with the deployment site's certificate mappings and egress policy when qualifying that environment.
 
 Operator accounts, policy and model revisions, workload enrollments, autofill enablement, connected-account metadata, operation receipts and audit events persist in SQLite. Connected-account refresh grants persist in OpenBao. Short-lived workload keys, operator sessions and pending approvals expire on restart. The original in-memory OAuth and Fixture Portal enrollments require re-enrollment after restart. Provider account qualification used synthetic credentials. Production owners supply their own PKI, IdP, OpenBao policies, approved origins and provider registrations. [Deployment](containers.md) · [Provider custody](provider-custody.md)
+
+## Open production qualification gates
+
+The fixture and release evidence above is not a substitute for the following deployment-specific acceptance records. Keep the corresponding issue open until its remaining criteria are demonstrated. Do not use real accounts or production credentials in PR CI.
+
+| Issue | Existing source qualification | Remaining acceptance |
+| --- | --- | --- |
+| [#2](https://github.com/soulsteads/soulsteads-agent-gateway/issues/2) | CI runs locked tests, packaging and recovery fixtures. | Confirm required check enforcement on main using the repository ruleset, separately from editing workflow files. |
+| [#3](https://github.com/soulsteads/soulsteads-agent-gateway/issues/3) | The security policy explains how to report safely. | Confirm that a private reporting channel is enabled and monitored by maintainers. |
+| [#4](https://github.com/soulsteads/soulsteads-agent-gateway/issues/4) | [Native v0.2.0 release](https://github.com/soulsteads/soulsteads-agent-gateway/releases/tag/v0.2.0) includes binary archives, Debian packages, checksums and provenance. Signed OCI image tooling and local drill are separate. | Verify a signed immutable image bundle, scan reports, SBOMs, trusted signature material and clean upgrade/rollback evidence for the exact released image. |
+| [#5](https://github.com/soulsteads/soulsteads-agent-gateway/issues/5) | Existing isolation qualification covers controlled disposable fixtures and Pi. | Repeat for the intended runtime and exact verified release image with a controlled upstream, and record both allowed and denied paths. |
+| [#6](https://github.com/soulsteads/soulsteads-agent-gateway/issues/6) | Disposable backup, rotation and audit drills exist. | Rehearse with the intended trust group, archive and alerting setup; measure recovery objectives and verify retired access is denied. |
+| [#7](https://github.com/soulsteads/soulsteads-agent-gateway/issues/7), [#8](https://github.com/soulsteads/soulsteads-agent-gateway/issues/8) | Synthetic Gmail and Meta read adapter fixtures. | Obtain designated test accounts, approved app registration and least-privilege grants; verify isolation, lifecycle and revocation without private content. |
+| [#9](https://github.com/soulsteads/soulsteads-agent-gateway/issues/9) | Uncertain mutation receipts support manual provider-evidence reconciliation. | Obtain authoritative operation-specific provider evidence before introducing a status lookup. A GitHub issue's current state does not establish a particular mutation's outcome. |
+| [#10](https://github.com/soulsteads/soulsteads-agent-gateway/issues/10) | Connected-account read scopes only. | Select an explicitly approved provider and typed publishing contract; keep the operation disabled until independently qualified. |
+| [#11](https://github.com/soulsteads/soulsteads-agent-gateway/issues/11) | Bounded browserless sign-in and private browser fixtures; no interactive authenticated site handoff is qualified. | Select one permitted read-only integration and designated test account; qualify human challenge completion and fail-closed boundaries before enabling it. |
+
+Sanitize any qualification record: identify the source revision, release identity, test conditions and observed outcomes, without exposing credentials, private operator or provider account identifiers, sensitive deployment details or customer content.

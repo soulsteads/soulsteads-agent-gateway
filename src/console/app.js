@@ -164,12 +164,13 @@ function render(inventory) {
   if (data.agents.some(item => item.name === previousEffective)) $('effective-agent').value = previousEffective;
   renderEffective();
   $('approval-count').textContent = `${data.approvals.length} active`;
-  $('key-count').textContent = `${data.keys.length} unexpired`;
+  $('key-count').textContent = `${data.keys.length} unexpired at refresh`;
+  $('key-snapshot').textContent = `Inventory received at ${new Date().toISOString()}. Keys and remaining lifetimes below reflect that snapshot; select Refresh inventory for current state.`;
   list('approval-list', data.approvals, 'No active approvals.', item => row(`${item.agent} · ${item.route}`,
     `${item.method} · ${item.stale_policy ? 'Policy changed. Request again' : item.approved ? 'Approved, awaiting use' : `${item.approvals_recorded} of ${item.approvals_required} approvals`} · Expires in ${item.expires_in_seconds}s`,
     button('Inspect', event => inspect(item.id, event.currentTarget))));
-  list('key-list', data.keys, 'No active keys.', item => row(`${item.agent} · ${item.id}`,
-    `${item.routes.join(', ')} · ${item.issuer ? `Issued by ${item.issuer}` : 'No operator issuer'}${item.suspended ? ' · Suspended' : ''} · Expires in ${item.expires_in_seconds}s`,
+  list('key-list', data.keys, 'No active keys at refresh.', item => row(`${item.agent} · ${item.id}`,
+    `${item.routes.join(', ')} · ${item.issuer ? `Issued by ${item.issuer}` : 'No operator issuer'}${item.suspended ? ' · Suspended' : ''} · ${item.expires_in_seconds}s remaining at refresh`,
     button('Revoke', () => {
       if (window.confirm('Revoke this workload key and remove its pending approvals?')) {
         mutate(`/v1/keys/${encodeURIComponent(item.id)}`, {method: 'DELETE'}, 'Workload key revoked.');
@@ -204,13 +205,13 @@ function render(inventory) {
       const label = item.suspended ? 'Resume' : 'Suspend';
       const action =
         item.kind === 'operator' && item.name === session.username ? null : button(label, () => {
-          if (window.confirm(`${label} ${item.kind} ${item.name} and its ${count} unexpired grants?`)) {
+          if (window.confirm(`${label} ${item.kind} ${item.name} and its ${count} grants unexpired at refresh?`)) {
             mutate(`/v1/identities/${item.kind}/${encodeURIComponent(item.name)}`, {
               method: 'PUT', body: JSON.stringify({suspended: !item.suspended})
             }, item.suspended ? 'Identity resumed.' : 'Identity suspended.');
           }
         }, item.suspended ? 'secondary' : 'danger');
-      return row(item.name, `${item.kind} · ${state} · ${count} unexpired grants`, action);
+      return row(item.name, `${item.kind} · ${state} · ${count} grants unexpired at refresh`, action);
     });
   }
   const previous = $('agent').value;
@@ -459,6 +460,7 @@ function lock(showNotice = true) {
   resetDecisionSettings();
   resetWorkloadEnrollments();
   $('audit-next').hidden = true;
+  auditCursor = null;
   auditGeneration++;
   auditEvents = [];
   for (const id of ['rules-status', 'provider-status', 'audit-status', 'connection-status', 'autofill-status']) $(id).textContent = '';
@@ -468,6 +470,7 @@ function lock(showNotice = true) {
   $('rule-agents').replaceChildren();
   $('rules-agent').replaceChildren();
   draft = validatedRules = restoreRevision = null;
+  draftDirty = false;
   savingRules = false;
   if (authMode === 'login' || authMode === 'setup') {
     renderAuth();
@@ -631,6 +634,7 @@ let signingIn = false;
 let savingRules = false;
 let ssoEnabled = false;
 let validatedRules = null;
+let draftDirty = false;
 let restoreRevision = null;
 let historyCursor = null;
 let auditCursor = null;
@@ -1018,10 +1022,13 @@ $('default-mode').addEventListener('change', () => {
 });
 $('add-agent').addEventListener('click', () => {
   if (!draft || session?.role !== 'owner' || savingRules || !$('rules-agent').value) return;
-  draft.agents[$('rules-agent').value] = {mode: 'denylist', rules: []};
+  const name = $('rules-agent').value;
+  draft.agents[name] = {mode: 'denylist', rules: []};
   invalidateDraft();
   renderRules(session);
-  $('validate-rules').focus();
+  Array.from($('rule-agents').querySelectorAll('.rule-set'))
+    .find(group => group.dataset.name === `Agent: ${name}`)
+    ?.querySelector('select')?.focus();
 });
 $('reload-rules').addEventListener('click', async () => {
   const ctx = session;
@@ -1032,11 +1039,13 @@ $('reload-rules').addEventListener('click', async () => {
 function setDraft(document, restore = null, revision = document.revision) {
   draft = {revision, default: document.default, agents: Object.assign(Object.create(null), document.agents)};
   restoreRevision = restore;
+  draftDirty = restore !== null;
   validatedRules = null;
   $('rule-impact').replaceChildren();
 }
 
 function invalidateDraft() {
+  draftDirty = true;
   validatedRules = null;
   $('save-rules').disabled = true;
   $('rule-impact').replaceChildren();
@@ -1070,7 +1079,7 @@ $('older-revisions').addEventListener('click', async () => {
 $('restore').addEventListener('click', async () => {
   const ctx = session;
   if (!draft || ctx?.role !== 'owner' || savingRules) return;
-  if (validatedRules || $('rules-status').textContent.startsWith('Draft')) {
+  if (draftDirty) {
     if (!window.confirm('Replace the current draft with the selected revision?')) return;
   }
   const revision = Number($('revision').value);
@@ -1269,10 +1278,11 @@ async function loadAudit(ctx, next = false) {
   const generation = ++auditGeneration;
   $('audit-next').disabled = true;
   try {
-    const data = await api(ctx, `/v1/audit?after=${next ? auditCursor : 0}&limit=100`);
+    const page = next ? `&before=${auditCursor}` : '';
+    const data = await api(ctx, `/v1/audit?order=desc&limit=100${page}`);
     if (session !== ctx || generation !== auditGeneration) return;
     auditEvents = next ? [...auditEvents, ...data.events] : data.events;
-    auditCursor = data.next_after;
+    auditCursor = data.next_before ?? null;
     list('audit-list', auditEvents, 'No audit events.', entry => row(
       `${entry.action} · ${entry.status === 0 ? 'Intent' : entry.status}`,
       `${new Date(entry.timestamp * 1000).toISOString()} · ${entry.actor} · ${entry.resource} · ${entry.request_id}${entry.version ? ' · ' + entry.version : ''}`

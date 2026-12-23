@@ -1,0 +1,11 @@
+{
+  "name": "gateway-console-fixture-tests",
+  "private": true,
+  "version": "1.0.0",
+  "scripts": {
+    "test": "node usability.cjs"
+  },
+  "devDependencies": {
+    "jsdom": "26.1.0"
+  }
+}
