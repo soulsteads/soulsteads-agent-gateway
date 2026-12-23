@@ -2,12 +2,29 @@
 let receiptsGeneration = 0;
 let receiptCursor = null;
 let receiptRows = [];
+// A redraw must not drop the guard for a resolution still in flight.
+let receiptMutationContext = null;
+
+function receiptMutationPending(ctx) {
+  return receiptMutationContext === ctx;
+}
+
+function updateReceiptControls(ctx) {
+  if (ctx !== session) return;
+  const pending = receiptMutationPending(ctx);
+  for (const id of ['receipts-filter','receipts-refresh','receipts-next']) $(id).disabled = pending;
+  for (const form of $('receipts-list').querySelectorAll('form')) {
+    form.dispatchEvent(new Event('receipt-resolution-state'));
+  }
+}
 
 function resetReceipts() {
   receiptsGeneration++;
   receiptCursor = null;
   receiptRows = [];
+  receiptMutationContext = null;
   $('receipts-list').replaceChildren();
+  for (const id of ['receipts-filter','receipts-refresh','receipts-next']) $(id).disabled = false;
   $('receipts-status').textContent = '';
   $('receipts-next').hidden = true;
   $('receipts-filter').value = 'uncertain';
@@ -29,10 +46,10 @@ function receiptItem(ctx, entry) {
   outcome.prepend(new Option('Unknown — leave unresolved', '', true, true));
   outcome.required = true;
   const save = element('button','Record resolution');
-  let saving = false;
-  let conflict = false;
+  let needsRefresh = false;
   const confirmed = () => ['Confirmed applied', 'Confirmed no effect'].includes(outcome.value);
-  const update = () => { save.disabled = saving || conflict || !confirmed() || !evidence.validity.valid; };
+  const update = () => { save.disabled = receiptMutationPending(ctx) || needsRefresh || !confirmed() || !evidence.validity.valid; };
+  form.addEventListener('receipt-resolution-state', update);
   outcome.addEventListener('change', update);
   evidence.addEventListener('input', update);
   form.append(
@@ -42,31 +59,43 @@ function receiptItem(ctx, entry) {
   update();
   form.addEventListener('submit', async event => {
     event.preventDefault();
-    if (session !== ctx || !confirmed() || !form.reportValidity() || saving || conflict) return;
-    saving = true;
-    update();
+    if (session !== ctx || !confirmed() || !form.reportValidity() || receiptMutationPending(ctx) || needsRefresh) return;
+    receiptMutationContext = ctx;
+    // A list request started just before submission must not replace the
+    // form while the resolution is still in flight.
+    receiptsGeneration++;
+    updateReceiptControls(ctx);
+    let recorded = false;
     try {
       const path = [entry.agent,entry.id].map(encodeURIComponent).join('/');
       await api(ctx, '/v1/operations/' + path + '/resolution', sendJson('POST', {
         applied: outcome.value === 'Confirmed applied', evidence: evidence.value
       }));
-      if (session === ctx) await loadReceipts(ctx);
+      recorded = needsRefresh = true;
+      if (session === ctx) await loadReceipts(ctx, false, true);
       if (session === ctx) $('receipts-status').textContent = 'Resolution recorded.';
     } catch (error) {
       if (session !== ctx) return;
-      conflict = error.status === 409;
-      $('receipts-status').textContent = conflict
-        ? 'The receipt changed. Refresh receipts and inspect the recorded outcome before trying again.'
-        : error.message;
-    } finally { saving = false; update(); }
+      needsRefresh = recorded || error.status === 409;
+      $('receipts-status').textContent = recorded
+        ? 'Resolution recorded. Refresh receipts to inspect the updated outcome.'
+        : needsRefresh
+          ? 'The receipt changed. Refresh receipts and inspect the recorded outcome before trying again.'
+          : error.message;
+    } finally {
+      if (session === ctx && receiptMutationPending(ctx)) {
+        receiptMutationContext = null;
+        updateReceiptControls(ctx);
+      }
+    }
   });
   panel.append(form);
   item.firstChild.append(panel);
   return item;
 }
 
-async function loadReceipts(ctx, more = false) {
-  if (!['owner','operator'].includes(ctx?.role)) return;
+async function loadReceipts(ctx, more = false, afterResolution = false) {
+  if (session !== ctx || !['owner','operator'].includes(ctx?.role) || (receiptMutationPending(ctx) && !afterResolution)) return;
   const generation = ++receiptsGeneration;
   const query = new URLSearchParams();
   if ($('receipts-filter').value) query.set('state',$('receipts-filter').value);
