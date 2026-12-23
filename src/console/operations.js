@@ -26,14 +26,25 @@ function receiptItem(ctx, entry) {
   evidence.maxLength = 128;
   evidence.pattern = '[A-Za-z0-9_./\\-]+';
   const outcome = choice(['Confirmed applied', 'Confirmed no effect']);
-  outcome.prepend(new Option('Select an outcome', '', true, true));
+  outcome.prepend(new Option('Unknown — leave unresolved', '', true, true));
   outcome.required = true;
   const save = element('button','Record resolution');
-  form.append(field('Provider outcome', outcome), field('Evidence reference', evidence), save);
+  let saving = false;
+  let conflict = false;
+  const confirmed = () => ['Confirmed applied', 'Confirmed no effect'].includes(outcome.value);
+  const update = () => { save.disabled = saving || conflict || !confirmed() || !evidence.validity.valid; };
+  outcome.addEventListener('change', update);
+  evidence.addEventListener('input', update);
+  form.append(
+    element('p', 'Use independent provider evidence tied to this exact operation. The resource’s current state alone may not prove what happened. If evidence is unavailable or conflicting, leave the receipt uncertain; do not retry the mutation.'),
+    field('Provider outcome', outcome), field('Evidence reference', evidence), save
+  );
+  update();
   form.addEventListener('submit', async event => {
     event.preventDefault();
-    if (session !== ctx || !form.reportValidity()) return;
-    save.disabled = true;
+    if (session !== ctx || !confirmed() || !form.reportValidity() || saving || conflict) return;
+    saving = true;
+    update();
     try {
       const path = [entry.agent,entry.id].map(encodeURIComponent).join('/');
       await api(ctx, '/v1/operations/' + path + '/resolution', sendJson('POST', {
@@ -41,8 +52,13 @@ function receiptItem(ctx, entry) {
       }));
       if (session === ctx) await loadReceipts(ctx);
       if (session === ctx) $('receipts-status').textContent = 'Resolution recorded.';
-    } catch (error) { if (session === ctx) $('receipts-status').textContent = error.message; }
-    finally { save.disabled = false; }
+    } catch (error) {
+      if (session !== ctx) return;
+      conflict = error.status === 409;
+      $('receipts-status').textContent = conflict
+        ? 'The receipt changed. Refresh receipts and inspect the recorded outcome before trying again.'
+        : error.message;
+    } finally { saving = false; update(); }
   });
   panel.append(form);
   item.firstChild.append(panel);
