@@ -56,6 +56,7 @@ window.fetch = async (url) => {
   const authPanel = $('auth-panel');
   const fields = () => [...authPanel.querySelectorAll('form label')].map(label => label.textContent.trim());
   assert.equal(authPanel.querySelector('h2').textContent, 'Create the first owner account');
+  assert.equal(authPanel.querySelector('button[type=submit]').textContent, 'Create account');
   assert.deepEqual(fields(), ['One-time enrollment code', 'Username', 'Password']);
   assert.equal(authPanel.querySelector('input').type, 'password');
   assert.equal(authPanel.querySelector('input').value, '');

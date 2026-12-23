@@ -729,7 +729,7 @@ function renderAuth() {
   } else {
     form.append(field('Username', user), field('Password', password));
   }
-  const submit = element('button', setup ? 'Create owner account' : 'Sign in');
+  const submit = element('button', setup ? 'Create account' : 'Sign in');
   submit.type = 'submit';
   form.append(submit);
   form.addEventListener('submit', async event => {
