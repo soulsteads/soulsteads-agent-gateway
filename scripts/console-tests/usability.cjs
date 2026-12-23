@@ -18,6 +18,7 @@ const evaluate = script => window.eval(script);
 const $ = id => doc.getElementById(id);
 const settle = async () => new Promise(resolve => setImmediate(resolve));
 let connections = {providers: {}, connections: []};
+let authModeFixture = 'setup';
 let loadHistoryCalls = 0;
 const auditRequests = [];
 let newest = 146;
@@ -27,7 +28,7 @@ const json = (payload, status = 200) => ({status, ok: status < 300, json: async 
 window.fetch = async (url) => {
   const target = new URL(url, window.location.href);
   switch (target.pathname) {
-    case '/v1/auth/status': return json({mode: 'login'});
+    case '/v1/auth/status': return json({mode: authModeFixture});
     case '/v1/connections': return json(connections);
     case '/v1/rules/validate': return json({error: 'invalid regex'}, 422);
     case '/v1/rules/history/0':
@@ -52,6 +53,22 @@ window.fetch = async (url) => {
     runInContext(readFileSync(join(root, file), 'utf8'), dom.getInternalVMContext(), {filename:file});
   }
   await settle();
+  const authPanel = $('auth-panel');
+  const fields = () => [...authPanel.querySelectorAll('form label')].map(label => label.textContent.trim());
+  assert.equal(authPanel.querySelector('h2').textContent, 'Create the first owner account');
+  assert.deepEqual(fields(), ['One-time enrollment code', 'Username', 'Password']);
+  assert.equal(authPanel.querySelector('input').type, 'password');
+  assert.equal(authPanel.querySelector('input').value, '');
+  assert.equal(authPanel.querySelector('summary').textContent, 'Where to find the enrollment code');
+  assert.match(authPanel.textContent, /bootstrap-key file contains the enrollment code/);
+  assert.match(authPanel.textContent, /not a login or recovery credential/);
+  authModeFixture = 'login';
+  await evaluate('showAuth()');
+  assert.equal(authPanel.querySelector('h2').textContent, 'Sign in');
+  assert.deepEqual(fields(), ['Username', 'Password']);
+  assert.equal(authPanel.querySelector('input[autocomplete="current-password"]').type, 'password');
+  assert.equal(authPanel.querySelector('input[autocomplete="current-password"]').value, '');
+  assert.doesNotMatch(authPanel.textContent, /enrollment code|bootstrap-key/);
   const routes = Array.from({length: 10}, (_, i) => ({
     name: 'operation-' + (i + 1), method:'GET', destination:'https://fixture.example.test/status',
     domain_allowed: true, request_plugins: [], response_plugins: []

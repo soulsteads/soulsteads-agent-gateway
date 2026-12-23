@@ -709,10 +709,7 @@ function renderAuth() {
   }
   panel.append(element('h2', setup ? 'Create the first owner account' : 'Sign in'));
   if (setup) {
-    panel.append(element('p', 'The owner can manage gateway policy, users, and credentials. The bootstrap key is used once.'));
-  }
-  form.append(field('Username', user), field('Password', password));
-  if (setup) {
+    panel.append(element('p', 'Use the one-time enrollment code from the gateway host to create your owner username and password. The owner can manage gateway policy, users, and credentials. After enrollment, sign in with those credentials; the code is not a login or recovery credential.'));
     const help = element('p', 'Use a password of at least 12 characters.');
     help.id = 'setup-help';
     password.setAttribute('aria-describedby', help.id);
@@ -726,9 +723,11 @@ function renderAuth() {
     system.append('System install: ', systemPath);
     const configured = element('p');
     configured.append('Manual setup: use the value supplied by ', element('code', 'GATEWAY_ADMIN_KEY_FILE'), ' or ', element('code', 'GATEWAY_ADMIN_KEY'), '.');
-    guide.append(element('summary', 'Where to find the bootstrap key'), personal, system, configured,
-      element('p', 'Open the file in a private terminal on the gateway host. A system install requires administrator access.'));
-    form.append(help, field('Bootstrap key', bootstrap), guide);
+    guide.append(element('summary', 'Where to find the enrollment code'), personal, system, configured,
+      element('p', 'The bootstrap-key file contains the enrollment code. Open it in a private terminal on the gateway host. A system install requires administrator access.'));
+    form.append(field('One-time enrollment code', bootstrap), guide, field('Username', user), field('Password', password), help);
+  } else {
+    form.append(field('Username', user), field('Password', password));
   }
   const submit = element('button', setup ? 'Create owner account' : 'Sign in');
   submit.type = 'submit';

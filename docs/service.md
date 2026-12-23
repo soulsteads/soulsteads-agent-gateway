@@ -52,7 +52,7 @@ sudo scripts/install-service.sh --system install /absolute/path/to/soulsteads-ag
 
 The two modes use separate configuration, credentials, state and ports. The system unit uses an isolated service identity with systemd-managed state and runtime permissions. Both modes bind to loopback. The systemd unit loads the bootstrap secret from a credential file. The installer prints the path and leaves the key out of its output.
 
-Use a private terminal to retrieve the bootstrap key when the console asks you to create the first owner.
+Use a private terminal to retrieve the bootstrap key when the console asks for the one-time enrollment code to create the first owner.
 
 ```sh
 # User service
