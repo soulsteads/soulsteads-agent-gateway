@@ -346,6 +346,51 @@ async fn budgets_isolate_agents_and_keys_and_audit_survives_restart() {
         assert!(next > cursor);
         cursor = next;
     }
+    // The interactive viewer uses newest-first pagination, but forward export
+    // remains unchanged. Exercise the actual authenticated router as well as
+    // the SQLite cursor regression in audit.rs.
+    let mut before = None;
+    let mut newest_first = Vec::<Value>::new();
+    loop {
+        let url = match before {
+            Some(id) => format!("/v1/audit?order=desc&limit=3&before={id}"),
+            None => "/v1/audit?order=desc&limit=3".to_owned(),
+        };
+        let res = request(&admin, "GET", &url, Some(login), None).await;
+        assert_eq!(res.status(), 200);
+        let page: Value =
+            serde_json::from_slice(&to_bytes(res.into_body(), 8192).await.unwrap()).unwrap();
+        assert!(page["next_after"].is_null());
+        newest_first.extend(page["events"].as_array().unwrap().iter().cloned());
+        let Some(next) = page["next_before"].as_i64() else {
+            break;
+        };
+        assert!(before.is_none_or(|id| next < id));
+        before = Some(next);
+    }
+    assert_eq!(
+        newest_first,
+        events.iter().rev().cloned().collect::<Vec<_>>()
+    );
+    for url in [
+        "/v1/audit?order=desc&after=0",
+        "/v1/audit?order=desc&before=0",
+        "/v1/audit?order=asc&before=2",
+    ] {
+        assert_eq!(
+            request(&admin, "GET", url, Some(login), None)
+                .await
+                .status(),
+            400
+        );
+    }
+    assert_eq!(
+        request(&admin, "GET", "/v1/audit?order=desc", None, None)
+            .await
+            .status(),
+        401
+    );
+
     let data = serde_json::to_string(&events).unwrap();
     for secret in [
         key,

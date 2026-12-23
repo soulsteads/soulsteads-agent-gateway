@@ -917,6 +917,27 @@ mod tests {
             (tls, admin_addr, secure_addr, admin_task, secure_task)
         }
 
+        // Axum may still hold App clones inside established HTTP connections
+        // after the listener task has stopped. Wait for genuine Store release
+        // before reopening the same database. Never weaken its ownership lock.
+        async fn stop(
+            admin_task: tokio::task::JoinHandle<()>,
+            secure_task: tokio::task::JoinHandle<()>,
+            store: std::sync::Weak<crate::operators::Store>,
+        ) {
+            admin_task.abort();
+            secure_task.abort();
+            let _ = admin_task.await;
+            let _ = secure_task.await;
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                while store.strong_count() != 0 {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("fixture connections must release the prior operator database");
+        }
+
         async fn json_request(
             builder: reqwest::RequestBuilder,
             input: serde_json::Value,
@@ -1002,6 +1023,7 @@ mod tests {
         )
         .unwrap();
         let app = new_app();
+        let store = Arc::downgrade(app.accounts.as_ref().unwrap());
         let (tls, admin, origin, admin_task, secure_task) =
             start(app.clone(), &source, Some(&browser_config)).await;
         let operator = reqwest::Client::builder().no_proxy().build().unwrap();
@@ -1264,13 +1286,16 @@ mod tests {
             StatusCode::OK
         );
 
-        admin_task.abort();
-        secure_task.abort();
-        let _ = admin_task.await;
-        let _ = secure_task.await;
-        drop(app);
+        // Close the clients tied to the old listeners. Keep connection reuse
+        // within each phase, in particular across the revocation test below.
+        drop((operator, legacy, workload, other, untrusted, app, tls));
+        stop(admin_task, secure_task, store).await;
+        let app = new_app();
+        let store = Arc::downgrade(app.accounts.as_ref().unwrap());
         let (tls, admin, origin, admin_task, secure_task) =
-            start(new_app(), &source, Some(&browser_config)).await;
+            start(app, &source, Some(&browser_config)).await;
+        let operator = reqwest::Client::builder().no_proxy().build().unwrap();
+        let workload = client(&server.cert, &new_leaf, &new_key);
         let (status, login) =
             json_request(operator.post(format!("{admin}/v1/auth/login")), credentials).await;
         assert_eq!(status, StatusCode::OK);
@@ -1325,17 +1350,18 @@ mod tests {
             enroll(&workload, &origin, "worker").await.0,
             StatusCode::CONFLICT
         );
-        admin_task.abort();
-        secure_task.abort();
-        let _ = admin_task.await;
-        let _ = secure_task.await;
-        drop(tls);
+        drop((operator, workload, tls));
+        stop(admin_task, secure_task, store).await;
         write_config(true, Some("other"));
         let fresh = new_app();
         assert!(Tls::from_path(&fresh, source.clone()).is_err());
         drop(fresh);
         write_config(true, None);
-        let (_, _, origin, admin_task, secure_task) = start(new_app(), &source, None).await;
+        let app = new_app();
+        let store = Arc::downgrade(app.accounts.as_ref().unwrap());
+        let (_, _, origin, admin_task, secure_task) = start(app, &source, None).await;
+        let legacy = client(&server.cert, &legacy_leaf, &legacy_key);
+        let workload = client(&server.cert, &new_leaf, &new_key);
         assert_eq!(mint(&legacy, &origin).await.0, StatusCode::CREATED);
         assert_eq!(
             mcp(
@@ -1353,7 +1379,7 @@ mod tests {
             enroll(&workload, &origin, "worker").await.0,
             StatusCode::CONFLICT
         );
-        admin_task.abort();
-        secure_task.abort();
+        drop((legacy, workload));
+        stop(admin_task, secure_task, store).await;
     }
 }
