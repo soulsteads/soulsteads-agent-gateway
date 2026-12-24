@@ -7,11 +7,15 @@
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
 [![GitHub Actions checks](https://github.com/soulsteads/soulsteads-agent-gateway/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/soulsteads/soulsteads-agent-gateway/actions/workflows/ci.yml)
 
-**Let an agent check a build or request a release without handing it a vendor API key.**
+**Give each agent permission to do its job, not access to the team's accounts.**
 
 Decide which outside actions each agent can take. A routine status check can run automatically, while a production promotion can wait for approval. Credentials stay on the Gateway side, and you can revoke one agent’s access without changing the vendor key for everyone.
 
 [![An isolated agent requests an action. Gateway policy allows it automatically, waits for human approval, or denies it. The gateway uses the provider key for permitted calls; the agent never receives it.](docs/diagrams/gateway-overview.svg)](docs/diagrams/gateway-overview.svg)
+
+Agent Gateway is a self-hosted policy and credential boundary for configured external operations. Teams can give workers separate grants, decide which operations require approval, and inspect the recorded decisions. It does not automatically restrict an agent's direct network or replace host isolation.
+
+*Part of [Soulsteads team agent infrastructure](https://github.com/soulsteads/soulsteads). Gateway can be deployed independently.*
 
 ## Gateway in action
 
