@@ -7,15 +7,9 @@
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
 [![GitHub Actions checks](https://github.com/soulsteads/soulsteads-agent-gateway/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/soulsteads/soulsteads-agent-gateway/actions/workflows/ci.yml)
 
-**Give each agent permission to do its job, not access to the team's accounts.**
+**Give agents permission to act, not access to your accounts.**
 
-Decide which outside actions each agent can take. A routine status check can run automatically, while a production promotion can wait for approval. Credentials stay on the Gateway side, and you can revoke one agent’s access without changing the vendor key for everyone.
-
-[![An isolated agent requests an action. Gateway policy allows it automatically, waits for human approval, or denies it. The gateway uses the provider key for permitted calls; the agent never receives it.](docs/diagrams/gateway-overview.svg)](docs/diagrams/gateway-overview.svg)
-
-Agent Gateway is a self-hosted policy and credential boundary for configured external operations. Teams can give workers separate grants, decide which operations require approval, and inspect the recorded decisions. It does not automatically restrict an agent's direct network or replace host isolation.
-
-*Part of [Soulsteads team agent infrastructure](https://github.com/soulsteads/soulsteads). Gateway can be deployed independently.*
+Agent Gateway is a self-hosted way to control the outside service actions your agents can take. Let a routine build-status check run automatically, require human approval for a production promotion, or deny an action altogether. Provider credentials stay on the Gateway side, and you can revoke one agent’s access without changing everyone’s vendor key.
 
 ## Gateway in action
 
@@ -27,7 +21,9 @@ See which operations a workload can run and where a human must approve. This des
 
 - **Grant the action, not the account.** Give each agent access to specific operations, not a shared login.
 - **Stay in the loop on sensitive changes.** Require human approval where it matters and inspect what was allowed, denied, or sent.
-- **Keep isolated agents isolated.** Configure the workload’s network separately to block direct internet access. Installing Gateway alone does not change that network.
+- **Keep isolated agents isolated.** Configure the workload’s network separately to block direct internet access. Installing Gateway alone does not change that network or replace host isolation.
+
+[![An isolated agent requests an action. Gateway policy allows it automatically, waits for human approval, or denies it. The gateway uses the provider key for permitted calls; the agent never receives it.](docs/diagrams/gateway-overview.svg)](docs/diagrams/gateway-overview.svg)
 
 ### What this looks like in practice
 
@@ -36,6 +32,8 @@ See which operations a workload can run and where a human must approve. This des
 **Turn off access for one agent without interrupting the rest.** Give each worker its own Gateway key. If a temporary worker finishes its job, revoke just that worker’s access. Other workers keep using their own keys, and you don’t need to rotate the provider’s credentials just to retire that worker.
 
 **Return only what the agent needs.** If a job only needs a build’s status, an operator can configure the response to expose that field instead of handing over the full provider response.
+
+*Part of [Soulsteads team agent infrastructure](https://github.com/soulsteads/soulsteads). Gateway can be deployed independently.*
 
 Gateway controls outside service actions; [Model Router](https://github.com/soulsteads/soulsteads-model-router) routes requests to model servers. Neither requires the other.
 
