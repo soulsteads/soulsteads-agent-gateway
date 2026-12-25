@@ -164,10 +164,11 @@ function render(inventory) {
   if (data.agents.some(item => item.name === previousEffective)) $('effective-agent').value = previousEffective;
   renderEffective();
   $('approval-count').textContent = `${data.approvals.length} active`;
+  $('approval-snapshot').textContent = `Queue received at ${new Date().toLocaleTimeString()}. Expiry countdowns reflect that snapshot; refresh before deciding if it looks stale.`;
   $('key-count').textContent = `${data.keys.length} unexpired at refresh`;
   $('key-snapshot').textContent = `Inventory received at ${new Date().toISOString()}. Keys and remaining lifetimes below reflect that snapshot; select Refresh inventory for current state.`;
-  list('approval-list', data.approvals, 'No active approvals.', item => row(`${item.agent} · ${item.route}`,
-    `${item.method} · ${item.stale_policy ? 'Policy changed. Request again' : item.approved ? 'Approved, awaiting use' : `${item.approvals_recorded} of ${item.approvals_required} approvals`} · Expires in ${item.expires_in_seconds}s`,
+  list('approval-list', data.approvals, 'No active approvals.', item => row(`${item.agent} · ${item.route} · #${item.id.slice(0, 8)}`,
+    `${item.method} ${item.destination} · ${item.stale_policy ? 'Policy changed. Request again' : item.approved ? 'Approved, awaiting use' : `${item.approvals_recorded} of ${item.approvals_required} approvals`} · Expires in ${item.expires_in_seconds}s`,
     button('Inspect', event => inspect(item.id, event.currentTarget))));
   list('key-list', data.keys, 'No active keys at refresh.', item => row(`${item.agent} · ${item.id}`,
     `${item.routes.join(', ')} · ${item.issuer ? `Issued by ${item.issuer}` : 'No operator issuer'}${item.suspended ? ' · Suspended' : ''} · ${item.expires_in_seconds}s remaining at refresh`,
@@ -554,6 +555,7 @@ async function inspect(id, trigger) {
     const item = await api(context, `/v1/approvals/${encodeURIComponent(id)}`);
     if (session !== context || version !== previewVersion) return;
     currentPreview = {id, approvalsRequired: item.approvals_required};
+    $('detail-title').textContent = `Request preview · #${id.slice(0, 8)}`;
     previewTrigger = trigger;
     $('preview').textContent = `${item.agent} · ${item.route}\n${item.method} ${item.destination}\n\n${item.approved ? 'Already approved. Preview body removed.' : item.body ?? '(No request body)'}`;
     $('approve').disabled = item.approved || item.already_voted || item.stale_policy;
@@ -608,16 +610,28 @@ $('approve').addEventListener('click', () => {
         clearPreview();
         $('approvals').querySelector('h2').focus();
       });
+  } else {
+    notice('Approval cancelled. No decision was recorded.');
   }
 });
 $('deny').addEventListener('click', () => {
-  if (currentPreview && window.confirm('Deny this request and remove its preview?')) {
+  if (!currentPreview) return;
+  if (window.confirm('Deny this request and remove its preview?')) {
     mutate(`/v1/approvals/${encodeURIComponent(currentPreview.id)}`, {method: 'DELETE'}, 'Request denied.', () => { clearPreview(); $('approvals').querySelector('h2').focus(); });
+  } else {
+    notice('Denial cancelled. The request is still pending.');
   }
 });
 $('close-preview').addEventListener('click', () => clearPreview(true));
 $('dismiss').addEventListener('click', () => { clearKey(); $('issue-button').focus(); });
 $('lock').addEventListener('click', () => session?.role ? signOut() : lock());
+$('refresh-approvals').addEventListener('click', async () => {
+  if (!session || busy) return;
+  const context = session;
+  clearPreview();
+  try { await refresh(context); if (session === context) notice('Approval queue refreshed.'); }
+  catch (error) { if (session === context) notice(error.message, true); }
+});
 $('refresh').addEventListener('click', async () => {
   if (!session || busy) return;
   const context = session;
