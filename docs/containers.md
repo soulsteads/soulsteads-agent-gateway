@@ -2,6 +2,10 @@
 
 **[Agent Gateway](../README.md)**  /  [All guides](guide.md)
 
+Use this guide to choose a disposable demo or a restricted deployment. The bundled example is not a production trust policy; read the applicable restrictions before placing agents on a network.
+
+**On this page:** [Build and test](#build-and-test) · [Start the demo manually](#start-the-demo-manually) · [Restricted Docker deployment](#restricted-docker-deployment)
+
 The same [Dockerfile](../Dockerfile) builds on both engines. It compiles the locked Rust dependencies, then copies the binary into a Debian runtime image. The gateway runs as UID/GID `65534:65534`. The bundled configuration is a read-only GitHub demo, not a production policy.
 
 ## Build and test

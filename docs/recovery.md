@@ -2,6 +2,10 @@
 
 **[Agent Gateway](../README.md)**  /  [All guides](guide.md)
 
+**Goal:** restore one trust group without silently restoring stale access or replaying uncertain provider actions. Keep workload ingress held until an owner reconciles the operation journal and every required access category.
+
+**On this page:** [Encrypt a snapshot](#encrypt-a-snapshot) · [Restore with mutations held](#restore-with-mutations-held) · [Reconcile and release the hold](#reconcile-and-release-the-hold)
+
 Each gateway owns one private operator database. Use separate database paths, trust roots, workload bridges, administration ingress, and credential custody permissions for separate trust groups. Back up and restore each group independently. The backup covers SQLite accounts, policy and decision revisions, active suspension state, local audit entries, mutation receipts, and provider connection references. Preserve the matching versioned gateway configuration and separately back up each credential authority and remote audit receiver according to their procedures.
 
 ## Encrypt a snapshot
@@ -25,11 +29,26 @@ scripts/recovery.py restore /srv/gateway-backups/team-a-current.gpg /srv/gateway
   --preserved-database /srv/gateway/state/operator.sqlite
 ```
 
-The restore validates the signature, group and SQLite integrity before it publishes the new file. It refuses an existing output path and a preserved database belonging to a different gateway. It verifies that the preserved database is no longer open by the gateway. An authoritative newer database supplies mutation receipt IDs issued after the snapshot, audit rows, quota usage, and emergency suspensions. Post-snapshot mutation IDs enter the restored journal as uncertain. The restored gateway blocks workload reads, writes, generated client downloads, and upstream credential resolution until an owner completes reconciliation. Operator management and reconciliation remain available on the trusted admin ingress.
+The restore validates signature, group and SQLite integrity before publishing the new file. It refuses an existing output path or a preserved database that belongs to a different gateway, and verifies that the preserved database is no longer open by the gateway.
+
+| Recover from the authoritative newer database | What happens |
+| --- | --- |
+| Mutation receipt IDs issued after the snapshot | Enter the restored journal as uncertain. |
+| Audit rows, quota usage and emergency suspensions | Supply newer state for reconciliation. |
+| Workload access | Reads, writes, generated client downloads and upstream credential resolution remain blocked until owner reconciliation. |
+| Trusted admin ingress | Operator management and reconciliation remain available. |
 
 When the newer database is unavailable, omit `--preserved-database` and account for every possible post-snapshot mutation from independent audit exports, workload operation IDs and provider evidence. Review post-snapshot state against the authoritative configuration and identity sources while the operator and workload networks remain disconnected. Start the restored gateway with trusted local admin access only, such as its private Unix socket. Keep the SSO proxy disconnected during recovery. A restore starts a new process and discards pre-restore operator sessions, workload keys, approval receipts, and SSO browser authorization cached by the gateway. Revoke stale ingress sessions separately, rotate any compromised assertions or credentials, and issue fresh workload keys after the review.
 
-Verify the current operator accounts, roles, and suspensions against the IdP and local recovery records. Restore the effective request rules and model decision configuration. Revalidate enrolled leaves, CA trust, and workload grants, including revocations made after the snapshot. Review autofill policy, permissions, destination bindings, and credential references. Confirm vendor connections, account scopes, grants, and revocations against the provider and credential authority. Record a stable evidence reference for each review, including categories absent from the deployment. Retire stale sessions and scopes before opening workload ingress. For replicated audit streams, verify the restored audit tip and checkpoint against the receiver. A stale or conflicting sequence requires incident reconciliation and restoration from current evidence, or a separately authorized new stream. Keep workload ingress paused until the audit path is healthy.
+Review these categories before opening workload ingress. Record a stable evidence reference for each review, including categories absent from the deployment:
+
+- **Operators:** current accounts, roles and suspensions against the IdP and local recovery records.
+- **Rules:** effective request rules and model decision configuration.
+- **Workloads:** enrolled leaves, CA trust and grants, including revocations after the snapshot.
+- **Autofill and custody:** policy, permissions, destination bindings and credential references.
+- **Vendor connections:** account scopes, grants and revocations against the provider and credential authority.
+
+Retire stale sessions and scopes before opening workload ingress. For replicated audit streams, verify the restored audit tip and checkpoint against the receiver. A stale or conflicting sequence requires incident reconciliation and restoration from current evidence, or a separately authorized new stream. Keep workload ingress paused until the audit path is healthy.
 
 ## Reconcile and release the hold
 

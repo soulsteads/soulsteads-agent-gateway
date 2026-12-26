@@ -2,6 +2,10 @@
 
 **[Agent Gateway](../README.md)**  /  [All guides](guide.md)
 
+Use the optional plugin if a scoped operation needs a credential held in Bitwarden or a compatible Vaultwarden server. It is not required for a Gateway deployment.
+
+**On this page:** [Set up the vault and service](#set-up-the-vault-and-service) · [Rotate and verify](#rotate-and-verify)
+
 The gateway can retrieve a bound credential from Bitwarden or a Bitwarden CLI-compatible Vaultwarden server over a private Unix socket. The plugin runs under a dedicated service identity with access to an organization collection that contains only the items intended for the gateway. The gateway receives the selected field for dispatch, and the workload receives the route's contracted response.
 
 ## Set up the vault and service

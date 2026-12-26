@@ -2,6 +2,10 @@
 
 **[Agent Gateway](../README.md)**  /  [All guides](guide.md)
 
+Choose the user-service path for the local host that already has a Gateway policy. Starting a service and deploying remotely isolated workloads are separate operations.
+
+**On this page:** [macOS LaunchAgent](#macos-launchagent) · [Linux systemd](#linux-systemd) · [Start the service](#start-the-service) · [Optional developer policy check](#optional-developer-policy-check) · [Maintain the service](#maintain-the-service) · [Prepare a team deployment](#prepare-a-team-deployment)
+
 Use the [released install guide](first-run.md) for the normal no-checkout user-service setup. Both installers require your own policy and leave existing configuration and operator state intact.
 
 ## macOS LaunchAgent

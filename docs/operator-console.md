@@ -2,6 +2,10 @@
 
 **[Agent Gateway](../README.md)**  /  [All guides](guide.md)
 
+Use the private console to enroll an owner, grant named operations, review requests or suspend access. The operator plane is separate from the workload listener; neither an operator session nor a policy draft is a workload credential.
+
+**On this page:** [Initial setup](#initial-setup) · [Operator roles](#operator-roles) · [Agent rules](#agent-rules) · [Decision models](#decision-models) · [Operator SSO](#operator-sso) · [Emergency identity suspension](#emergency-identity-suspension) · [Agent-requested workload enrollment](#agent-requested-workload-enrollment) · [Consequential operations](#consequential-operations) · [Provider enrollment and audit](#provider-enrollment-and-audit) · [Read the policy dashboard](#read-the-policy-dashboard) · [Browser qualification](#browser-qualification)
+
 ## Initial setup
 
 Run the gateway with an explicit operator database in a private, persistent directory. For a local test as your current user:
@@ -20,9 +24,13 @@ In a container, mount a dedicated writable state directory and set `GATEWAY_OPER
 
 ## Operator roles
 
-- **Owner:** Manage accounts and rules, enroll providers, and export audit evidence. Owners also have operator privileges. At least one owner must stay enabled. Keep a second separately controlled owner to avoid an unrecoverable lockout.
-- **Operator:** Issue and revoke workload keys, review approval requests, and accept or reject them. Cannot administer accounts or change rules.
-- **Viewer:** Read console inventory and rules. Cannot issue keys, edit rules, view approval request bodies, or manage users.
+| Role | Allowed work |
+| --- | --- |
+| Owner | Manage accounts and rules, enroll providers and export audit evidence. Also has operator privileges. |
+| Operator | Issue/revoke workload keys and review, accept or reject approval requests. Cannot administer accounts or change rules. |
+| Viewer | Read console inventory and rules. Cannot issue keys, edit rules, view approval request bodies or manage users. |
+
+At least one owner must stay enabled. Keep a second separately controlled owner to avoid an unrecoverable lockout.
 
 The UI holds the gateway session token in browser memory. The SSO ingress maintains its own session cookie. A reload or restart requires a new sign-in. Disabling an account, changing its role, or resetting its password invalidates existing sessions for that account. Log out or lock the console when leaving it unattended. Passwords are stored as salted Argon2id verifiers. The persistent database does not store cleartext passwords, upstream credentials, session tokens, or workload keys.
 
@@ -30,7 +38,16 @@ The UI holds the gateway session token in browser memory. The SSO ingress mainta
 
 If you signed in with a local username and password, select **Change password** beside **Sign out**. Enter your current password and confirm the new one. This is available to Owners, Operators, and Viewers for their own enabled, unsuspended account only. A successful change signs you out of all your Gateway sessions, including the one you used to make the change. Sign in again with the new password. It does not change your role or affect workload keys. SSO users change their password with their identity provider; legacy admin keys do not have this control. If you cannot sign in or do not know the current password, ask an Owner to reset it.
 
-For API clients, send `POST /v1/auth/password` on the operator listener with your local session bearer token and a JSON object containing only `current_password` and `new_password`. Use 12–1024 UTF-8 bytes and no CR or LF in the new password so it works in the browser sign-in field. Success is `204 No Content`; obtain a new session with `POST /v1/auth/login`. An invalid or stale session returns `401`, and a wrong current password or ineligible session returns `403`. Password changes are rate-limited per account and bounded in parallel; if the Gateway returns `429`, wait and try again. The password-change response and audit records contain no passwords, verifiers, or bearer tokens.
+For API clients, send `POST /v1/auth/password` on the operator listener with your local session bearer token and a JSON object containing only `current_password` and `new_password`. Use 12–1024 UTF-8 bytes and no CR or LF in the new password so it works in the browser sign-in field.
+
+| Result | Next step |
+| --- | --- |
+| `204 No Content` | Obtain a new session with `POST /v1/auth/login`. |
+| `401` | The session is invalid or stale. Sign in again. |
+| `403` | The current password is wrong or the session is ineligible. |
+| `429` | Password changes are rate-limited per account and bounded in parallel. Wait and try again. |
+
+The response and audit records contain no passwords, verifiers or bearer tokens.
 
 ## Agent rules
 
@@ -50,7 +67,13 @@ Owners can open **Decision models** to set a loopback classifier and configure m
 
 Enter the model or router entrypoint and a timeout between 100 and 5,000 milliseconds. For OpenAI-compatible inference, use an explicit loopback address with a port and the `/v1/chat/completions` path. For example, point the gateway at `http://127.0.0.1:8000/v1/chat/completions` with model `qwen38` and **Disable thinking for compatible models** enabled.
 
-Select **Preview changes**, then **Run synthetic test**. The test uses a public status read and a fixture for each veto category. It contacts only the candidate classifier. **Apply settings** requires a passing test of the exact draft when a model is enabled. Changes take effect for already-issued keys. A request that has started review under a revision that changes before dispatch must be retried. The audit log records the revision and backend identity used for each verdict.
+Use the decision model workflow in this order:
+
+1. Select **Preview changes**.
+2. Select **Run synthetic test**. It uses a public status read and a fixture for each veto category, contacting only the candidate classifier.
+3. Select **Apply settings** only after the exact draft passes when a model is enabled.
+
+Changes apply to already-issued keys. If a revision changes after review begins but before dispatch, the request must be retried. The audit log records the revision and backend identity used for each verdict.
 
 The operator database stores the initial file settings as revision 0 and persists each applied revision. **Revision history** loads earlier settings as a rollback draft. Preview and retest the draft, then apply it as a new revision. The owner endpoints are `GET/PUT /v1/decision-model`, `POST /v1/decision-model/preview`, `POST /v1/decision-model/test`, `GET /v1/decision-model/history[/{revision}]`, and `POST /v1/decision-model/rollback/{revision}`. Rollback takes `{"expected_revision": <active revision>}`.
 
@@ -106,7 +129,14 @@ On Unix, replace the subject map atomically and send `SIGHUP` to the gateway pro
 
 ## Emergency identity suspension
 
-Owners can expand **Emergency identity suspension** on **Workload keys** to suspend a workload or an operator. Operators and owners can inspect unexpired keys and see their issuer, routes, and suspension state. A workload suspension blocks new keys for that identity and requests using its existing keys. An operator suspension ends their sessions, blocks new sessions, and blocks requests using keys that operator issued. When an owner suspends an identity, the gateway invalidates pending approvals associated with the workload, its issuing operator, or that operator's votes. The last enabled local owner is protected from suspension. Owners can revoke individual keys while an identity is suspended.
+Owners can expand **Emergency identity suspension** on **Workload keys**. Operators and owners can inspect unexpired keys and see their issuer, routes and suspension state.
+
+| Suspend | Effect |
+| --- | --- |
+| Workload | Blocks new keys for that identity and requests using existing keys. |
+| Operator | Ends their sessions, blocks new sessions and blocks requests using keys that operator issued. |
+
+A suspension invalidates pending approvals associated with the workload, its issuing operator or that operator's votes. The last enabled local owner is protected from suspension. Owners can still revoke individual keys while an identity is suspended.
 
 Suspensions persist in the operator database. Resume restores eligibility for unexpired keys and requires suspended operators to sign in again. Revoke a key to keep it unusable after an identity resumes. These controls start at the gateway's admission boundary, so an already dispatched operation can still complete.
 

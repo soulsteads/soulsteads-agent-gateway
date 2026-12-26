@@ -1,5 +1,12 @@
 # Install Agent Gateway
 
+[Back to all guides](guide.md)
+
+**Goal:** start one private Gateway and give one agent just the operation you want it to use. This guide uses the released installer, currently pinned to v0.2.0. Current-source features and managed deployments have separate qualification; for example, the current-source [console guide](operator-console.md) labels the bootstrap key as a one-time enrollment code.
+
+1. [Define one operation](#define-what-your-agent-may-do).
+2. [Start the private service](#start-your-user-service), or use the [foreground alternative](#run-in-the-foreground).
+3. [Enroll the owner and check the agent's scope](#make-it-yours).
 [Install the released Gateway](../README.md#install-gateway) with Bash, Homebrew, or a [native package](native-releases.md). Then add your policy and register Gateway under your own account. No checkout or `sudo` is needed.
 
 ## Define what your agent may do
@@ -9,7 +16,12 @@ Before starting, save your policy as `gateway.json` in your private Gateway dire
 - Linux: `${XDG_CONFIG_HOME:-$HOME/.config}/soulsteads-agent-gateway/`.
 - macOS: `~/Library/Application Support/Soulsteads Gateway/`.
 
-Set the directory to mode 0700 and the policy file to 0600. Gateway requires at least one operation and one agent. In `routes`, give the operation a name and its fixed `method` and `url`. In `agents`, list the operation name under the agent allowed to use it. The [policy reference](gateway-reference.md#run-locally) shows the format. Start with a read your agent actually needs. Only add provider credentials if your operation requires them, using the [credential guide](provider-custody.md); don't paste credentials into the operation URL.
+1. Set the directory to mode 0700 and policy file to 0600.
+2. Define at least one operation under `routes`, giving it a name, fixed `method` and fixed `url`.
+3. Define at least one agent under `agents`. List that operation only under the agent allowed to use it.
+4. Start with a read your agent actually needs. Only add provider credentials if required, following the [credential guide](provider-custody.md); never paste credentials into the operation URL.
+
+The [policy reference](gateway-reference.md#run-locally) shows the format.
 
 ## Start your user service
 
@@ -46,7 +58,12 @@ No sample operations, provider credentials, or agent keys are installed by defau
 
 ## Stop or restart
 
-On Linux, use `systemctl --user stop soulsteads-agent-gateway.service` or `systemctl --user restart soulsteads-agent-gateway.service`. On macOS, use `launchctl bootout "gui/$(id -u)/org.soulsteads.agent-gateway"` to stop, or `launchctl kickstart -k "gui/$(id -u)/org.soulsteads.agent-gateway"` to restart a loaded service. To start again after bootout, rerun only the `launchctl bootstrap` command. Your policy, key, and operator database are preserved. See [service maintenance](service.md#maintain-the-service) for data locations and uninstall.
+| Host | Stop | Restart |
+| --- | --- | --- |
+| Linux | `systemctl --user stop soulsteads-agent-gateway.service` | `systemctl --user restart soulsteads-agent-gateway.service` |
+| macOS | `launchctl bootout "gui/$(id -u)/org.soulsteads.agent-gateway"` | `launchctl kickstart -k "gui/$(id -u)/org.soulsteads.agent-gateway"` (loaded service) |
+
+After macOS bootout, rerun only the `launchctl bootstrap` command to start again. Your policy, key and operator database are preserved. See [service maintenance](service.md#maintain-the-service) for data locations and uninstall.
 
 
 ## Run in the foreground

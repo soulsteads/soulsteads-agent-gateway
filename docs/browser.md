@@ -2,6 +2,10 @@
 
 **[Agent Gateway](../README.md)**  /  [All guides](guide.md)
 
+Use this preview for a controlled site when the agent needs browser interaction rather than a fixed HTTP operation. An owner must explicitly approve the workload and exact site; this is not a general browser or arbitrary network proxy.
+
+**On this page:** [What is supported](#what-is-supported) · [Configure the test deployment](#configure-the-test-deployment) · [Approve and revoke access](#approve-and-revoke-access) · [Inspect an Agent Computer workspace page](#inspect-an-agent-computer-workspace-page) · [Configure a signed-in read](#configure-a-signed-in-read) · [Connect Codex over stdio](#connect-codex-over-stdio) · [MCP operations](#mcp-operations) · [Verify locally](#verify-locally)
+
 Gateway Browser runs a separate, temporary Chromium browser for each configured workload. A workload uses MCP tools to open an operator-selected site, read its visible text, interact with page elements by opaque reference, and close the browser. It does not get a Chromium debugging endpoint, direct worker access, or arbitrary URL or JavaScript tools.
 
 ## What is supported

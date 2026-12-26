@@ -1,5 +1,9 @@
 # Native Gateway packages
 
+[Back to all guides](guide.md)
+
+Choose the appropriate release asset and verify its checksum before installing. Installing the binary does not itself establish a policy, enroll an owner or authorize a workload. Use [first run](first-run.md) afterwards.
+
 Choose the archive for your operating system and CPU. Both Linux targets also have a Debian package.
 
 | Host | Native archive | Debian package for 0.2.0 |

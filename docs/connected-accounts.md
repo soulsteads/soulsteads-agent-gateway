@@ -2,9 +2,19 @@
 
 **[Agent Gateway](../README.md)**  /  [All guides](guide.md)
 
+Use this guide to enroll a provider test account and give a workload a specific read operation. Provider consent, local operator login and workload authorization are separate checks.
+
+**On this page:** [Configure Google and OpenBao](#configure-google-and-openbao) · [Connect and use a mailbox](#connect-and-use-a-mailbox) · [Configure Facebook Pages and Instagram](#configure-facebook-pages-and-instagram) · [Qualification](#qualification)
+
 The Connections page is available to signed-in gateway owners. Gmail inbox metadata, Facebook Page name and ID, and Instagram professional profile and media metadata are opt-in adapters awaiting qualification with designated provider test accounts. Operator authentication and provider consent use separate sessions.
 
-On a connected account, open **Configure access** to see the operation and its limits, then choose **Preview grant** or **Preview removal** for a workload. The preview shows the saved and proposed grant states without contacting the provider or changing access. Select **Apply change** to save. If the saved grant changed since preview, refresh and review it again. **Configured** means a grant is saved, not that a particular call will pass: workloads still need a matching key, and rules and approvals still apply.
+To change a workload's access after connecting an account:
+
+1. Open **Configure access** to read the operation and its limits.
+2. Select **Preview grant** or **Preview removal**. The preview displays saved and proposed grants without contacting the provider or changing access.
+3. Select **Apply change** to save. If the saved grant changed since preview, refresh and review again.
+
+**Configured** means a grant is saved, not that a particular request will pass. The workload still needs a matching key, and rules and approvals still apply.
 
 ## Configure Google and OpenBao
 

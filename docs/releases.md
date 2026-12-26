@@ -2,6 +2,10 @@
 
 **[Agent Gateway](../README.md)**  /  [All guides](guide.md)
 
+Use this maintainer procedure for a signed local container bundle and a deliberate rollback rehearsal. Native binary and Debian releases use the separate guide linked below.
+
+**On this page:** [Build and verify](#build-and-verify) · [Rehearse the upgrade and rollback](#rehearse-the-upgrade-and-rollback)
+
 This procedure produces a signed local OCI image bundle. Follow the separate
 [native release and install guide](native-releases.md) for GitHub archive and
 Debian qualification.
