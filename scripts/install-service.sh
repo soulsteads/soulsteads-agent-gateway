@@ -121,16 +121,20 @@ resolve_binary() {
 }
 
 secure_suite_dir() {
-    local directory=$1 mode
+    local directory=$1 shared_system=${2:-false} mode create_mode=0700
+    [[ $shared_system != true ]] || create_mode=0711
     [[ ! -L $directory ]] || fail "Unsafe Soulsteads directory: $directory."
     if [[ ! -e $directory ]]; then
-        mkdir -m 0700 -- "$directory"
+        mkdir -m "$create_mode" -- "$directory"
     fi
     [[ -d $directory && ! -L $directory && -O $directory ]] ||
         fail "Unsafe Soulsteads directory: $directory."
     mode=$(stat -c %a -- "$directory")
     (( (8#$mode & 0022) == 0 )) ||
         fail "Unsafe writable Soulsteads directory: $directory."
+    if [[ $shared_system = true ]] && (( (8#$mode & 0011) != 0011 )); then
+        fail "Existing shared system directory $directory does not permit non-root service traversal. Ask the administrator to review its contents and deliberately provision root-owned mode 0711 (or an existing non-writable mode granting group/other traversal); keep product directories private. No permissions were changed."
+    fi
 }
 
 secure_file() {
@@ -222,7 +226,14 @@ manage() {
     fi
 
     [[ ! -L $config_dir ]] || fail "Configuration directory must not be a symbolic link."
-    secure_suite_dir "$suite_dir"
+    # A system suite ancestor is shared by independent service identities.
+    # Only a fresh ancestor gets traverse-only permissions; never broaden an
+    # existing directory. Uninstall must remain possible on a restricted host.
+    if [[ $scope = --system && $action != uninstall ]]; then
+        secure_suite_dir "$suite_dir" true
+    else
+        secure_suite_dir "$suite_dir"
+    fi
     mkdir -p -- "$config_dir"
     [[ -O $config_dir ]] || fail "Configuration directory must be owned by the installer."
     chmod 0700 -- "$config_dir"

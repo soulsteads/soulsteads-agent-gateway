@@ -37,7 +37,7 @@ Run from the checkout on Linux with systemd 247 or newer, Bash, OpenSSL, and the
 scripts/install-service.sh --user install
 ```
 
-For a machine-managed installation, first save your private policy at `/etc/soulsteads/gateway/gateway.json`. Run the script with administrator privileges and pass the absolute path to a trusted executable. If building from source, build it separately as your normal user.
+For a machine-managed installation, first save your private policy at `/etc/soulsteads/gateway/gateway.json`. On a new host the shared `/etc/soulsteads/` ancestor must be root-owned and traversal-only (mode 0711), so non-root sibling services can access their own authorized configuration without listing the shared directory. The Gateway product directory remains mode 0700, and its policy and bootstrap credential remain mode 0600. If provisioning the policy before the installer, create a missing shared ancestor with mode 0711 and the Gateway directory with mode 0700. Do not change an existing shared directory automatically; an administrator must review its contents and deliberately arrange safe traversal if it currently blocks sibling accounts. Existing non-writable modes granting group and other traversal are preserved. Run the script with administrator privileges and pass the absolute path to a trusted executable. If building from source, build it separately as your normal user.
 
 ```sh
 sudo scripts/install-service.sh --system install /absolute/path/to/soulsteads-agent-gateway

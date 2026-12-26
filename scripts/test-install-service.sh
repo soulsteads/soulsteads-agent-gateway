@@ -78,6 +78,24 @@ fixture_manager() {
     fi
 }
 
+# No privileged operations: fixture ownership stands in for the administrator.
+# An existing restrictive ancestor fails closed, before creating Gateway files.
+mkdir -m 0700 "$work/--system"
+if (manage --system install "$candidate" >"$work/restricted-suite" 2>&1); then
+    printf 'Installer unexpectedly accepted a shared root without sibling traversal.\n' >&2
+    exit 1
+fi
+grep -Fq 'does not permit non-root service traversal' "$work/restricted-suite"
+[[ $(stat -c %a "$work/--system") = 700 && ! -e $work/--system/config ]]
+chmod 0777 "$work/--system"
+if (manage --system install "$candidate" >"$work/writable-suite" 2>&1); then
+    printf 'Installer unexpectedly accepted a writable shared root.\n' >&2
+    exit 1
+fi
+grep -Fq 'Unsafe writable Soulsteads directory' "$work/writable-suite"
+[[ $(stat -c %a "$work/--system") = 777 && ! -e $work/--system/config ]]
+rmdir "$work/--system"
+
 for fixture in --user --system; do
     config="$work/$fixture/config"
     if (manage "$fixture" install "$candidate" >"$work/no-policy" 2>&1); then
@@ -86,6 +104,29 @@ for fixture in --user --system; do
     fi
     grep -Fq 'Save your Gateway policy' "$work/no-policy"
     [[ ! -e $config/bootstrap-key && ! -e $work/$fixture/running ]]
+    if [[ $fixture = --system ]]; then
+        # Gateway-first provisioning must let another service identity traverse
+        # this ancestor to its own private directory. Evaluate POSIX mode bits
+        # for a distinct non-root uid/gid (no sudo, root or real /etc writes).
+        [[ $(stat -c %a "$work/$fixture") = 711 ]]
+        [[ $(stat -c %a "$config") = 700 ]]
+        sibling="$work/$fixture/router"
+        mkdir -m 0700 "$sibling"
+        printf 'sibling fixture policy\n' >"$sibling/config.yaml"
+        chmod 0600 "$sibling/config.yaml"
+        root_mode=$(stat -c %a "$work/$fixture")
+        sibling_mode=$(stat -c %a "$sibling")
+        sibling_file_mode=$(stat -c %a "$sibling/config.yaml")
+        gateway_mode=$(stat -c %a "$config")
+        # Sibling is owner of its own product directory, but not of the
+        # suite ancestor or Gateway. Group/other traverse, not list/write.
+        (( (8#$root_mode & 0077) == 0011 ))
+        (( (8#$sibling_mode & 0700) == 0700 && (8#$sibling_file_mode & 0400) == 0400 ))
+        (( (8#$gateway_mode & 0077) == 0 ))
+        grep -Fxq 'sibling fixture policy' "$sibling/config.yaml"
+    else
+        [[ $(stat -c %a "$work/$fixture") = 700 ]]
+    fi
     # Supply a policy explicitly; the example is test-only.
     install -m 0600 "$script_dir/../gateway.example.json" "$config/gateway.json"
     cp "$config/gateway.json" "$work/supplied-policy"
@@ -164,6 +205,20 @@ for fixture in --user --system; do
     fi
     cmp -- "$config/bootstrap-key" "$work/key-before"
     cmp -- "$config/gateway.json" "$work/policy-before"
+    if [[ $fixture = --system ]]; then
+        [[ $(stat -c %a "$work/$fixture") = 711 ]]
+        [[ $(stat -c %a "$sibling") = 700 && $(stat -c %a "$sibling/config.yaml") = 600 ]]
+        grep -Fxq 'sibling fixture policy' "$sibling/config.yaml"
+        # A pre-existing traversal-capable mode is preserved as well.
+        chmod 0755 "$work/$fixture"
+        (manage "$fixture" install "$candidate" >/dev/null)
+        [[ $(stat -c %a "$work/$fixture") = 755 ]]
+        # An administrator's later restricted mode does not prevent removal.
+        chmod 0700 "$work/$fixture"
+        (manage "$fixture" uninstall >/dev/null)
+        [[ $(stat -c %a "$work/$fixture") = 700 && ! -e $unit ]]
+        grep -Fxq 'sibling fixture policy' "$sibling/config.yaml"
+    fi
     printf 'Verified %s install, idempotence, update, uninstall, reinstall and unit syntax.\n' "$fixture"
 done
 if cmp -s "$work/--user/config/bootstrap-key" "$work/--system/config/bootstrap-key"; then
