@@ -2,6 +2,8 @@
 
 [Back to the project overview](../README.md)
 
+Start with [first run](first-run.md) to configure one local operation. When that works, use [the complete guide index](guide.md) to choose your credential, authorization and deployment paths. Verify a named operation before relying on any provider integration.
+
 ## What you can do
 
 | Capability | What it gives you |

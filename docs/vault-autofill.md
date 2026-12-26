@@ -2,7 +2,18 @@
 
 **[Agent Gateway](../README.md)**  /  [All guides](guide.md)
 
-An owner can enable vault authentication for one named gateway operation under **Providers → Credential autofill**. Each operation starts disabled. The setting persists in the managed SQLite database. Changing the credential alias in the plugin configuration requires disabling the affected operations before modifying the plugin. Changes to the gateway’s bound record, socket, authentication settings, destination, or method require fresh enrollment. Disable waits for admitted autofill calls to finish. Disabling prevents future calls. Revoke a provider-side grant directly when a vendor session also needs to end.
+Use autofill only for a reviewed named operation where the owner has enrolled the credential binding. It grants neither raw credentials nor arbitrary destination access.
+
+**On this page:** [Website login forms](#website-login-forms)
+
+An owner can enable vault authentication for one named gateway operation under **Providers → Credential autofill**. Each operation starts disabled; the setting persists in the managed SQLite database.
+
+| Change | Required action |
+| --- | --- |
+| Plugin credential alias | Disable affected operations before modifying the plugin. |
+| Bound record, socket, authentication settings, destination or method | Re-enroll the affected operation. |
+| Disable autofill | Waits for admitted calls to finish, then prevents future calls. |
+| End a vendor session | Revoke the provider-side grant directly if needed. |
 
 Configure the plugin with a dedicated collection and allowlist of records, hosts, and route names. Configure a named gateway credential with `auth.kind` set to `bitwarden` and choose an `inject` object below. The route must have a fixed HTTPS destination and a response contract. Agents call the same named operation for all authentication methods. [Bitwarden and Vaultwarden setup](bitwarden-plugin.md)
 

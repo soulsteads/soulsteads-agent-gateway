@@ -2,6 +2,10 @@
 
 **[Agent Gateway](../README.md)**  /  [All guides](../docs/guide.md)
 
+This page is for maintainers of the fixed-site local worker. Operators who simply need to configure the preview should follow [Gateway Browser](../docs/browser.md) first.
+
+**On this page:** [Run](#run) · [Wire protocol](#wire-protocol) · [Tests](#tests)
+
 This opt-in Node.js/Playwright worker exposes a small HTTP control protocol on an operator-owned Unix-domain socket. It has one ephemeral Chromium context and accepts only a fixed HTTPS start URL chosen by the operator. Agents cannot submit URLs, selectors, scripts, credentials, or arbitrary browser commands.
 
 ## Run

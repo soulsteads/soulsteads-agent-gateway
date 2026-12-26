@@ -2,6 +2,10 @@
 
 **[Agent Gateway](../README.md)**  /  [All guides](guide.md)
 
+Use a policy plugin when a named route needs an additional local review. The host configures the socket and verdict contract; a plugin does not give a workload arbitrary access.
+
+**On this page:** [Wire protocol](#wire-protocol)
+
 An operator can attach a local service to a route's request or response review. Plugins run in their own processes. The gateway connects to a configured Unix socket and checks a versioned verdict. This supports deployment freezes, organization-specific rules and local decision services without rebuilding the gateway.
 
 ```json

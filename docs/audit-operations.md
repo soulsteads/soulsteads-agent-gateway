@@ -2,6 +2,10 @@
 
 **[Agent Gateway](../README.md)**  /  [All guides](guide.md)
 
+**Goal:** preserve verifiable audit evidence independently of the live gateway. Keep the sender checkpoint and receiver archive distinct, then practice reconciliation before relying on the archive.
+
+**On this page:** [Archive receiver](#archive-receiver) · [Schedule the exporter](#schedule-the-exporter) · [Monitor](#monitor) · [Restore and reconcile](#restore-and-reconcile) · [Disposable drill](#disposable-drill)
+
 Run an export job beside the managed gateway and create a separate append-only archive on an operator-controlled host. The job reads the existing owner audit cursor through the gateway's private Unix socket. It stores the last acknowledged event ID, event digest and acknowledgement time in the operator SQLite database. The archive stores canonical event JSON and its SHA-256 digest keyed by deployment stream and event ID. Neither job requires audit payloads beyond the gateway's existing audit record.
 
 ## Archive receiver

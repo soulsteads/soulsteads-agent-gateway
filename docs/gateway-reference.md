@@ -2,6 +2,10 @@
 
 **[Agent Gateway](../README.md)**  /  [All guides](guide.md)
 
+Use this reference when writing or reviewing a policy or integrating an authenticated workload. Start with a narrow fixed operation. Check the corresponding request/response contract and the approval boundary before allowing it.
+
+**On this page:** [Deploy the managed gateway](#deploy-the-managed-gateway) · [Run in a container](#run-in-a-container) · [Run locally](#run-locally) · [OpenBao KV v2](#openbao-kv-v2) · [Named upstream credentials](#named-upstream-credentials) · [Generate a scoped agent client](#generate-a-scoped-agent-client) · [Operator web console](#operator-web-console) · [Per-agent execution modes](#per-agent-execution-modes) · [Operator approval](#operator-approval) · [Optional domain policy](#optional-domain-policy) · [Deterministic data controls](#deterministic-data-controls) · [Typed operations and limits](#typed-operations-and-limits) · [Optional decision model](#optional-decision-model) · [Verify network isolation](#verify-network-isolation) · [Mutation receipts](#mutation-receipts)
+
 Soulsteads gives an isolated agent short-lived access to named API operations. The gateway holds provider credentials, checks the workload identity and scope, and applies operator approval, deterministic contracts and optional local review before dispatch.
 
 An operator defines each operation as a name, an HTTP method, a fixed HTTPS URL, and optionally an environment variable containing an upstream bearer token. The agent calls `GET /v1/proxy/rust-repo` (or another permitted operation) using its gateway key. The gateway does not accept an agent-supplied host, port, path suffix, query string, or `CONNECT` tunnel. **Use the gateway as an API base URL, not as `curl -x` or `HTTPS_PROXY`.**
@@ -86,7 +90,17 @@ Set `openbao` at the top level. [Provider custody](provider-custody.md) covers n
 
 Set `GATEWAY_OPENBAO_TOKEN` for the gateway process only. Use a scoped, non-root service token with `read` on exactly the KV v2 data paths named by routes (for example, `gateway/data/provider/records`), not a token that can list or write secrets. The optional PEM file selects a private CA for the OpenBao client; otherwise standard certificate validation applies. Plain HTTP, redirects, and environment proxy use are not supported for OpenBao.
 
-A route must have a response contract and cannot combine OpenBao with any other credential mode. The gateway reads the latest KV value only after the route passes authorization and any configured review, and does not cache it. A missing, invalid, deleted, or inaccessible value returns `503` and prevents upstream dispatch. Updating the KV value does not require a gateway restart; changing the service token or gateway configuration currently does. The agent never receives the OpenBao token, secret path, or secret value through client generation. Managed API, OAuth, web session, and TOTP records use distinct namespaces documented in the provider custody guide.
+An OpenBao route must have a response contract and cannot combine credential modes.
+
+| Condition | Behavior |
+| --- | --- |
+| Authorized route passes review | Reads latest KV value; does not cache it. |
+| Missing, invalid, deleted or inaccessible value | Returns `503`; no upstream dispatch. |
+| KV value updated | No restart required. |
+| Service token or gateway configuration changed | Restart required today. |
+| Generated agent client | Never receives the OpenBao token, secret path or secret value. |
+
+Managed API, OAuth, web session and TOTP records use distinct namespaces documented in the provider custody guide.
 
 ## Named upstream credentials
 

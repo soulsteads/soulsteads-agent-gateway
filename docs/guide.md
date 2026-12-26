@@ -2,8 +2,12 @@
 
 **[Agent Gateway](../README.md)**  /  [Start here](../README.md#install-gateway)
 
+Use the Gateway to authorize named external operations, not to expose credentials or arbitrary network access. Start with a local read-only operation, then review the deployment and custody boundaries before moving a real workload.
+
 ## Configure the console and protect access
 
+- [First run](first-run.md): install the released binary, define a policy and enroll the first owner.
+- [Setup and verification](setup-and-verification.md): choose a workflow and verify the result.
 - [Manage users and request rules](operator-console.md)
 - [Install a Gateway service](service.md)
 - [Connected accounts](connected-accounts.md)
@@ -23,5 +27,6 @@
 
 ## Architecture and verification
 
+- [Native packages](native-releases.md): verify and install release assets, or qualify a candidate.
 - [MVP qualification](qualification.md)
 - [Release and rollback](releases.md)

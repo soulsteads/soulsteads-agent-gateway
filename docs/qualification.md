@@ -2,6 +2,10 @@
 
 **[Agent Gateway](../README.md)**  /  [All guides](guide.md)
 
+Choose a test based on what you need to prove. Fixture, native package, managed deployment and production qualification are distinct; a passing test in one category does not certify the others.
+
+**On this page:** [GitHub Actions checks](#github-actions-checks) · [MVP release checks](#mvp-release-checks) · [Managed gateway qualification](#managed-gateway-qualification) · [Open production qualification gates](#open-production-qualification-gates)
+
 ## GitHub Actions checks
 
 The [CI workflow](../.github/workflows/ci.yml) runs on pull requests targeting `main`, on pushes to `main`, and on manual dispatch. It includes these checks:
