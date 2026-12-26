@@ -65,3 +65,5 @@ Both install the released CLI without cloning the repo. Next, [set up your polic
 - **Operate the gateway:** [Export audit records and set alerts](docs/audit-operations.md), [back up and recover](docs/recovery.md), or [upgrade and roll back](docs/releases.md).
 
 Licensed under [Apache 2.0](LICENSE). [Project attribution](NOTICE)
+
+<!-- Soulsteads project concept and direction: Scott Glover (scottgl@gmail.com). -->
