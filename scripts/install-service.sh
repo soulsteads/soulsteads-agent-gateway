@@ -15,7 +15,7 @@ Usage: install-service.sh --user|--system install|update [BINARY]
 
 --user manages your own systemd instance. Run --system as root (for example via sudo).
 Pass the installed Gateway binary, or put it on PATH. Save your private policy before installing.
-Uninstall removes only the managed unit and executable. Configuration and state are preserved.
+Uninstall removes the managed unit (and system-service copy). Shared user commands, configuration and state are preserved.
 Documentation: https://github.com/soulsteads/soulsteads-agent-gateway/blob/main/docs/service.md
 USAGE
     exit 2
@@ -31,16 +31,20 @@ configure_scope() {
     if [[ $scope = --user ]]; then
         [[ $EUID != 0 ]] || fail "Run --user as the intended unprivileged user."
         local config_home=${XDG_CONFIG_HOME:-$HOME/.config}
-        config_dir="$config_home/$service"
+        suite_dir="$HOME/.soulsteads"
+        config_dir="$suite_dir/gateway"
+        unit_config="%h/.soulsteads/gateway"
         unit_dir="$config_home/systemd/user"
-        bin_dir="$config_dir/bin"
-        unit_binary="%E/$service/bin/$service"
+        bin_dir="$suite_dir/bin"
+        unit_binary="%h/.soulsteads/bin/$service"
         admin_port=8081
         agent_port=8080
         manager=(systemctl --user)
     else
         [[ $EUID = 0 ]] || fail "Run --system with sudo or as root."
-        config_dir="/etc/$service"
+        suite_dir="/etc/soulsteads"
+        config_dir="$suite_dir/gateway"
+        unit_config="$config_dir"
         unit_dir=/etc/systemd/system
         bin_dir="/usr/local/libexec/$service"
         unit_binary="$bin_dir/$service"
@@ -62,8 +66,8 @@ After=network.target
 [Service]
 Type=exec
 ExecStart="$unit_binary" "%d/gateway.json"
-LoadCredential=bootstrap-key:%E/$service/bootstrap-key
-LoadCredential=gateway.json:%E/$service/gateway.json
+LoadCredential=bootstrap-key:$unit_config/bootstrap-key
+LoadCredential=gateway.json:$unit_config/gateway.json
 Environment=GATEWAY_ADMIN_KEY_FILE=%d/bootstrap-key
 Environment=GATEWAY_OPERATOR_DB=%S/$service/operator.sqlite3
 Environment=GATEWAY_ADMIN_SOCKET=%t/$service/admin.sock
@@ -114,6 +118,19 @@ resolve_binary() {
     else
         fail "Install the released Gateway first, then pass its executable or put it on PATH."
     fi
+}
+
+secure_suite_dir() {
+    local directory=$1 mode
+    [[ ! -L $directory ]] || fail "Unsafe Soulsteads directory: $directory."
+    if [[ ! -e $directory ]]; then
+        mkdir -m 0700 -- "$directory"
+    fi
+    [[ -d $directory && ! -L $directory && -O $directory ]] ||
+        fail "Unsafe Soulsteads directory: $directory."
+    mode=$(stat -c %a -- "$directory")
+    (( (8#$mode & 0022) == 0 )) ||
+        fail "Unsafe writable Soulsteads directory: $directory."
 }
 
 secure_file() {
@@ -192,6 +209,9 @@ manage() {
         secure_file "$unit"
         head -n 1 -- "$unit" | grep -Fxq -- "$marker" ||
             fail "Refusing to replace or remove the unmanaged unit at $unit."
+        grep -Fxq -- "ExecStart=\"$unit_binary\" \"%d/gateway.json\"" "$unit" &&
+            grep -Fxq -- "LoadCredential=gateway.json:$unit_config/gateway.json" "$unit" ||
+            fail "Refusing to modify a unit that uses another installation layout."
     fi
     if [[ $action = uninstall && ! -f $unit ]]; then
         printf 'No managed unit is installed. Configuration and state remain.\n'
@@ -202,6 +222,7 @@ manage() {
     fi
 
     [[ ! -L $config_dir ]] || fail "Configuration directory must not be a symbolic link."
+    secure_suite_dir "$suite_dir"
     mkdir -p -- "$config_dir"
     [[ -O $config_dir ]] || fail "Configuration directory must be owned by the installer."
     chmod 0700 -- "$config_dir"
@@ -212,7 +233,7 @@ manage() {
     if [[ $action = uninstall ]]; then
         "${manager[@]}" disable --now "$service.service"
         rm -- "$unit"
-        if [[ -e $binary || -L $binary ]]; then
+        if [[ $scope = --system && ( -e $binary || -L $binary ) ]]; then
             secure_file "$binary"
             rm -- "$binary"
         fi
@@ -224,14 +245,23 @@ manage() {
     local input unit_stage binary_stage unit_changed=false binary_changed=false restart=false
     input=$(resolve_binary "${3:-}")
     [[ -f $input && -x $input ]] || fail "The gateway executable is missing or not executable: $input"
+    if [[ $scope = --user ]]; then
+        secure_suite_dir "$bin_dir"
+    fi
+    if [[ -e $binary || -L $binary ]]; then
+        secure_file "$binary"
+        if [[ $action != update ]]; then
+            cmp -s -- "$input" "$binary" && [[ -x $binary ]] ||
+                fail "Refusing to overwrite $binary; select an identical installed CLI or explicitly update the managed service."
+        fi
+    fi
     make_config
     mkdir -p -- "$unit_dir"
     if [[ $scope = --system ]]; then
         [[ ! -L $bin_dir ]] || fail "Executable directory must not be a symbolic link."
         install -d -m 0755 -- "$bin_dir"
     else
-        [[ ! -L $bin_dir ]] || fail "Executable directory must not be a symbolic link."
-        install -d -m 0700 -- "$bin_dir"
+        secure_suite_dir "$bin_dir"
     fi
     if [[ -e $binary || -L $binary ]]; then
         secure_file "$binary"
@@ -259,7 +289,12 @@ manage() {
         if [[ -f $binary ]]; then
             ln -- "$binary" "$old_binary"
         fi
-        mv -T -- "$binary_stage" "$binary"
+        if [[ $action = install ]]; then
+            ln -T -- "$binary_stage" "$binary" ||
+                fail "Refusing to overwrite $binary."
+        else
+            mv -T -- "$binary_stage" "$binary"
+        fi
     fi
     if [[ $unit_changed = true ]]; then
         if [[ -f $unit ]]; then

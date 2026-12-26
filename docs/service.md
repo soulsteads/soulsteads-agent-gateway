@@ -2,22 +2,23 @@
 
 **[Agent Gateway](../README.md)**  /  [All guides](guide.md)
 
-Use the [released install guide](first-run.md) for the normal no-checkout user-service setup. Both installers require your own policy and leave existing configuration and operator state intact.
+Use the [released install guide](first-run.md) for the normal no-checkout user-service setup. New paths are used for fresh installations only; no previous files are migrated. Both installers require your own policy and leave existing configuration and operator state intact.
 
 ## macOS LaunchAgent
 
 From a source checkout, build and install the binary at a stable path, then
-prepare and load a loopback-only per-user service from a logged-in session. Save your policy to `~/Library/Application Support/Soulsteads Gateway/gateway.json` first (directory mode 0700, file mode 0600).
+prepare and load a loopback-only per-user service from a logged-in session. Save your policy to `~/.soulsteads/gateway/gateway.json` first (directory mode 0700, file mode 0600).
 
 ```sh
-cargo install --locked --path .
+cargo install --locked --path . --root "$HOME/.soulsteads"
+export PATH="$HOME/.soulsteads/bin:$PATH"
 python3 scripts/install-launch-agent.py "$(command -v soulsteads-agent-gateway)"
 launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/org.soulsteads.agent-gateway.plist"
 launchctl print "gui/$(id -u)/org.soulsteads.agent-gateway"
 ```
 
 Open <http://127.0.0.1:8081/console>. The bootstrap key, policy and operator
-database live under `~/Library/Application Support/Soulsteads Gateway`. The
+database live under `~/.soulsteads/gateway`. The
 database's adjacent `.lock` file coordinates the Gateway and offline recovery
 processes. Keep it with the database while either process is running. The
 installer preserves an existing policy and credential and refuses to overwrite
@@ -36,7 +37,7 @@ Run from the checkout on Linux with systemd 247 or newer, Bash, OpenSSL, and the
 scripts/install-service.sh --user install
 ```
 
-For a machine-managed installation, first save your private policy at `/etc/soulsteads-agent-gateway/gateway.json`. Run the script with administrator privileges and pass the absolute path to a trusted executable. If building from source, build it separately as your normal user.
+For a machine-managed installation, first save your private policy at `/etc/soulsteads/gateway/gateway.json`. Run the script with administrator privileges and pass the absolute path to a trusted executable. If building from source, build it separately as your normal user.
 
 ```sh
 sudo scripts/install-service.sh --system install /absolute/path/to/soulsteads-agent-gateway
@@ -46,7 +47,8 @@ sudo scripts/install-service.sh --system install /absolute/path/to/soulsteads-ag
 |---|---|---|
 | Console | http://127.0.0.1:8081/console | http://127.0.0.1:9081/console |
 | Demo workload | http://127.0.0.1:8080 | http://127.0.0.1:9080 |
-| Config and bootstrap key | `${XDG_CONFIG_HOME:-$HOME/.config}/soulsteads-agent-gateway/` | `/etc/soulsteads-agent-gateway/` |
+| Executable | `~/.soulsteads/bin/soulsteads-agent-gateway` | `/usr/local/libexec/soulsteads-agent-gateway/soulsteads-agent-gateway` |
+| Config and bootstrap key | `$HOME/.soulsteads/gateway/` | `/etc/soulsteads/gateway/` |
 | State | `${XDG_STATE_HOME:-$HOME/.local/state}/soulsteads-agent-gateway/` | `/var/lib/soulsteads-agent-gateway/` |
 | Private admin socket | `$XDG_RUNTIME_DIR/soulsteads-agent-gateway/admin.sock` | `/run/soulsteads-agent-gateway/admin.sock` |
 
@@ -56,10 +58,10 @@ Use a private terminal to retrieve the bootstrap key when the console asks for t
 
 ```sh
 # User service
-cat -- "${XDG_CONFIG_HOME:-$HOME/.config}/soulsteads-agent-gateway/bootstrap-key"
+cat -- "$HOME/.soulsteads/gateway/bootstrap-key"
 
 # System service
-sudo cat -- /etc/soulsteads-agent-gateway/bootstrap-key
+sudo cat -- /etc/soulsteads/gateway/bootstrap-key
 ```
 
 After you create the owner, sign in with the owner account. The bootstrap key applies only to first-time setup. A later installer run keeps the key and the existing account database.
@@ -84,12 +86,12 @@ A successful response describes the public `rust-lang/rust` repository. The mach
 
 ## Maintain the service
 
-- Repeat installation to restore the installer-managed files. An unchanged executable and unit keep running without a restart.
+- Repeat installation with an identical executable to restore the installer-managed files. A different shared user CLI is not overwritten by install. Use explicit update for a managed service. An unchanged executable and unit keep running without a restart.
 - Use `scripts/install-service.sh --user update /absolute/path/to/verified-binary` to replace the executable. For the system service use `sudo scripts/install-service.sh --system update /absolute/path/to/verified-binary`. Updates restart a running service when its executable or unit changes. If systemd reports a failed activation, the installer restores the earlier managed files. Renew workload keys and sign in again after a restart.
 - Edit `gateway.json` in the configuration directory and restart the unit to load static changes. Use the operator console for live policy revisions.
 - Inspect a user service with `systemctl --user status soulsteads-agent-gateway.service` and `journalctl --user -u soulsteads-agent-gateway.service`. For a system service use `sudo systemctl status soulsteads-agent-gateway.service` and `sudo journalctl -u soulsteads-agent-gateway.service`.
 - A user service follows the user manager’s lifetime. If local policy permits running after logout and at boot, enable lingering for the owning account with `loginctl enable-linger "$USER"`.
-- Run `scripts/install-service.sh --user uninstall` or `sudo scripts/install-service.sh --system uninstall`. This stops and disables the unit and removes the managed executable. Configuration, the bootstrap file, and persistent state stay in place for a reinstall. Back up the database before rolling back or moving to a different host. [Encrypted backup and recovery](recovery.md)
+- Run `scripts/install-service.sh --user uninstall` or `sudo scripts/install-service.sh --system uninstall`. This stops and disables the unit. A system uninstall removes its managed service executable; a user uninstall retains the shared CLI in `~/.soulsteads/bin/`. Configuration, the bootstrap file, and persistent state stay in place for a reinstall. Back up the database before rolling back or moving to a different host. [Encrypted backup and recovery](recovery.md)
 
 ## Prepare a team deployment
 

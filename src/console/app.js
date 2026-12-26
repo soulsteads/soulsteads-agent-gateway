@@ -715,8 +715,8 @@ function renderAuth() {
     password.setAttribute('aria-describedby', help.id);
     const guide = element('details');
     guide.className = 'auth-guide';
-    const userPath = element('code', '${XDG_CONFIG_HOME:-$HOME/.config}/soulsteads-agent-gateway/bootstrap-key');
-    const systemPath = element('code', '/etc/soulsteads-agent-gateway/bootstrap-key');
+    const userPath = element('code', '$HOME/.soulsteads/gateway/bootstrap-key');
+    const systemPath = element('code', '/etc/soulsteads/gateway/bootstrap-key');
     const personal = element('p');
     personal.append('User install: ', userPath);
     const system = element('p');

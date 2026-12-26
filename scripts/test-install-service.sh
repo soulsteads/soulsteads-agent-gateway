@@ -32,17 +32,24 @@ source "$script_dir/install-service.sh"
 scope=--user
 # shellcheck disable=SC2218 # Use the installer implementation before replacing it with the fixture.
 configure_scope
-[[ $admin_port = 8081 && $agent_port = 8080 && $unit_binary = %E/* ]]
+[[ $admin_port = 8081 && $agent_port = 8080 && $unit_binary = %h/.soulsteads/bin/* && $config_dir = "$HOME/.soulsteads/gateway" && $unit_config = %h/.soulsteads/gateway ]]
+render_unit >"$work/user-template"
+grep -Fxq 'LoadCredential=gateway.json:%h/.soulsteads/gateway/gateway.json' "$work/user-template"
+grep -Fxq 'ExecStart="%h/.soulsteads/bin/soulsteads-agent-gateway" "%d/gateway.json"' "$work/user-template"
 scope=--system
+unit_config=/etc/soulsteads/gateway
 unit_binary=/usr/local/libexec/$service/$service
 admin_port=9081
 agent_port=9080
 render_unit >"$work/system-template"
 grep -Fxq 'DynamicUser=yes' "$work/system-template"
+grep -Fxq 'LoadCredential=gateway.json:/etc/soulsteads/gateway/gateway.json' "$work/system-template"
 grep -Fxq 'Environment=GATEWAY_AGENT_BIND=127.0.0.1:9080' "$work/system-template"
 
 configure_scope() {
-    config_dir="$work/$scope/config"
+    suite_dir="$work/$scope"
+    config_dir="$suite_dir/config"
+    unit_config="$config_dir"
     unit_dir="$work/$scope/units"
     bin_dir="$work/$scope/bin"
     unit_binary="$bin_dir/$service"
@@ -82,6 +89,17 @@ for fixture in --user --system; do
     # Supply a policy explicitly; the example is test-only.
     install -m 0600 "$script_dir/../gateway.example.json" "$config/gateway.json"
     cp "$config/gateway.json" "$work/supplied-policy"
+    if [[ $fixture = --user || $fixture = --system ]]; then
+        mkdir -p -m 0700 "$work/$fixture/bin"
+        printf 'unrelated command' >"$work/$fixture/bin/$service"
+        chmod 0700 "$work/$fixture/bin/$service"
+        if (manage "$fixture" install "$candidate" >/dev/null 2>&1); then
+            printf 'Installer unexpectedly replaced an existing CLI.\n' >&2
+            exit 1
+        fi
+        [[ $(cat "$work/$fixture/bin/$service") = 'unrelated command' ]]
+        rm -- "$work/$fixture/bin/$service"
+    fi
     (manage "$fixture" install "$candidate" >"$work/onboarding")
     cmp "$config/gateway.json" "$work/supplied-policy"
     unit="$work/$fixture/units/$service.service"
@@ -129,10 +147,21 @@ for fixture in --user --system; do
     systemd-analyze verify --man=no --generators=no "$unit"
 
     (manage "$fixture" uninstall >/dev/null)
-    [[ ! -e $unit && ! -e $binary && -f $config/state-sentinel ]]
+    [[ ! -e $unit && -f $config/state-sentinel ]]
+    if [[ $fixture = --system ]]; then
+        [[ ! -e $binary ]]
+    else
+        cmp -- "$binary" "$work/updated"
+        # Shared user commands survive service uninstall; use the same existing binary.
+        cp -- "$binary" "$work/reinstall"
+    fi
     cmp -- "$config/bootstrap-key" "$work/key-before"
     cmp -- "$config/gateway.json" "$work/policy-before"
-    (manage "$fixture" install "$candidate" >/dev/null)
+    if [[ $fixture = --user ]]; then
+        (manage "$fixture" install "$work/reinstall" >/dev/null)
+    else
+        (manage "$fixture" install "$candidate" >/dev/null)
+    fi
     cmp -- "$config/bootstrap-key" "$work/key-before"
     cmp -- "$config/gateway.json" "$work/policy-before"
     printf 'Verified %s install, idempotence, update, uninstall, reinstall and unit syntax.\n' "$fixture"
@@ -154,8 +183,9 @@ if [[ ${2:-} = --live ]]; then
     admin_port=0
     agent_port=0
     auto_config="$work/--user/config"
+    unit_config=$auto_config
     render_unit |
-        sed -e "s|%E/$service/|$auto_config/|g" -e "s|%S/$service/|%S/$fixture_service/|g" -e "s|%t/$service/|%t/$fixture_service/|g" \
+        sed -e "s|%S/$service/|%S/$fixture_service/|g" -e "s|%t/$service/|%t/$fixture_service/|g" \
             -e "s|Directory=$service\$|Directory=$fixture_service|" -e "s|WorkingDirectory=%S/$service\$|WorkingDirectory=%S/$fixture_service|" >"$unit"
     systemctl --user link --runtime "$unit"
     systemctl --user start "$live_name"
