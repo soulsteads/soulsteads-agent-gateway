@@ -1289,7 +1289,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     match config_path.as_deref().and_then(std::ffi::OsStr::to_str) {
         Some("-h" | "--help") => {
             println!(
-                "{USAGE}\n       soulsteads-agent-gateway --version\n       soulsteads-agent-gateway -h | --help"
+                "{USAGE}\n       (default: ~/.soulsteads/gateway/gateway.json; system service: /etc/soulsteads/gateway/gateway.json)\n       soulsteads-agent-gateway --version\n       soulsteads-agent-gateway -h | --help"
             );
             return Ok(());
         }
@@ -1313,7 +1313,16 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 .with_filter(filter),
         )
         .init();
-    let config_path = config_path.ok_or(USAGE)?;
+    let config_path = match config_path {
+        Some(path) => std::path::PathBuf::from(path),
+        None => {
+            let home = std::path::PathBuf::from(env::var_os("HOME").ok_or(USAGE)?);
+            if !home.is_absolute() {
+                return Err(USAGE.into());
+            }
+            home.join(".soulsteads/gateway/gateway.json")
+        }
+    };
     let config: Config = serde_json::from_reader(std::fs::File::open(config_path)?)?;
     let admin = bootstrap_key(
         env::var_os("GATEWAY_ADMIN_KEY"),

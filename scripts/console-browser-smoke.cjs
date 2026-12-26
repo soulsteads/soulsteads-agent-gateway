@@ -135,7 +135,7 @@ async function stopGateway(process) {
     await page.goto(admin + '/console');
     await page.getByRole('button', {name:'Create owner account'}).waitFor();
     await page.getByText('Where to find the bootstrap key',{exact:true}).click();
-    await page.getByText('/etc/soulsteads-agent-gateway/bootstrap-key',{exact:true}).waitFor();
+    await page.getByText('/etc/soulsteads/gateway/bootstrap-key',{exact:true}).waitFor();
     await axe(page, 'first-time setup');
     await page.screenshot({path:join(artifacts, 'console-setup.png'), fullPage:true});
     await page.locator('#auth-panel').getByLabel('Username').fill('local-owner');

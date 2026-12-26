@@ -32,17 +32,24 @@ source "$script_dir/install-service.sh"
 scope=--user
 # shellcheck disable=SC2218 # Use the installer implementation before replacing it with the fixture.
 configure_scope
-[[ $admin_port = 8081 && $agent_port = 8080 && $unit_binary = %E/* ]]
+[[ $admin_port = 8081 && $agent_port = 8080 && $unit_binary = %h/.soulsteads/bin/* && $config_dir = "$HOME/.soulsteads/gateway" && $unit_config = %h/.soulsteads/gateway ]]
+render_unit >"$work/user-template"
+grep -Fxq 'LoadCredential=gateway.json:%h/.soulsteads/gateway/gateway.json' "$work/user-template"
+grep -Fxq 'ExecStart="%h/.soulsteads/bin/soulsteads-agent-gateway" "%d/gateway.json"' "$work/user-template"
 scope=--system
+unit_config=/etc/soulsteads/gateway
 unit_binary=/usr/local/libexec/$service/$service
 admin_port=9081
 agent_port=9080
 render_unit >"$work/system-template"
 grep -Fxq 'DynamicUser=yes' "$work/system-template"
+grep -Fxq 'LoadCredential=gateway.json:/etc/soulsteads/gateway/gateway.json' "$work/system-template"
 grep -Fxq 'Environment=GATEWAY_AGENT_BIND=127.0.0.1:9080' "$work/system-template"
 
 configure_scope() {
-    config_dir="$work/$scope/config"
+    suite_dir="$work/$scope"
+    config_dir="$suite_dir/config"
+    unit_config="$config_dir"
     unit_dir="$work/$scope/units"
     bin_dir="$work/$scope/bin"
     unit_binary="$bin_dir/$service"
@@ -71,6 +78,24 @@ fixture_manager() {
     fi
 }
 
+# No privileged operations: fixture ownership stands in for the administrator.
+# An existing restrictive ancestor fails closed, before creating Gateway files.
+mkdir -m 0700 "$work/--system"
+if (manage --system install "$candidate" >"$work/restricted-suite" 2>&1); then
+    printf 'Installer unexpectedly accepted a shared root without sibling traversal.\n' >&2
+    exit 1
+fi
+grep -Fq 'does not permit non-root service traversal' "$work/restricted-suite"
+[[ $(stat -c %a "$work/--system") = 700 && ! -e $work/--system/config ]]
+chmod 0777 "$work/--system"
+if (manage --system install "$candidate" >"$work/writable-suite" 2>&1); then
+    printf 'Installer unexpectedly accepted a writable shared root.\n' >&2
+    exit 1
+fi
+grep -Fq 'Unsafe writable Soulsteads directory' "$work/writable-suite"
+[[ $(stat -c %a "$work/--system") = 777 && ! -e $work/--system/config ]]
+rmdir "$work/--system"
+
 for fixture in --user --system; do
     config="$work/$fixture/config"
     if (manage "$fixture" install "$candidate" >"$work/no-policy" 2>&1); then
@@ -79,9 +104,43 @@ for fixture in --user --system; do
     fi
     grep -Fq 'Save your Gateway policy' "$work/no-policy"
     [[ ! -e $config/bootstrap-key && ! -e $work/$fixture/running ]]
+    if [[ $fixture = --system ]]; then
+        # Gateway-first provisioning must let another service identity traverse
+        # this ancestor to its own private directory. Evaluate POSIX mode bits
+        # for a distinct non-root uid/gid (no sudo, root or real /etc writes).
+        [[ $(stat -c %a "$work/$fixture") = 711 ]]
+        [[ $(stat -c %a "$config") = 700 ]]
+        sibling="$work/$fixture/router"
+        mkdir -m 0700 "$sibling"
+        printf 'sibling fixture policy\n' >"$sibling/config.yaml"
+        chmod 0600 "$sibling/config.yaml"
+        root_mode=$(stat -c %a "$work/$fixture")
+        sibling_mode=$(stat -c %a "$sibling")
+        sibling_file_mode=$(stat -c %a "$sibling/config.yaml")
+        gateway_mode=$(stat -c %a "$config")
+        # Sibling is owner of its own product directory, but not of the
+        # suite ancestor or Gateway. Group/other traverse, not list/write.
+        (( (8#$root_mode & 0077) == 0011 ))
+        (( (8#$sibling_mode & 0700) == 0700 && (8#$sibling_file_mode & 0400) == 0400 ))
+        (( (8#$gateway_mode & 0077) == 0 ))
+        grep -Fxq 'sibling fixture policy' "$sibling/config.yaml"
+    else
+        [[ $(stat -c %a "$work/$fixture") = 700 ]]
+    fi
     # Supply a policy explicitly; the example is test-only.
     install -m 0600 "$script_dir/../gateway.example.json" "$config/gateway.json"
     cp "$config/gateway.json" "$work/supplied-policy"
+    if [[ $fixture = --user || $fixture = --system ]]; then
+        mkdir -p -m 0700 "$work/$fixture/bin"
+        printf 'unrelated command' >"$work/$fixture/bin/$service"
+        chmod 0700 "$work/$fixture/bin/$service"
+        if (manage "$fixture" install "$candidate" >/dev/null 2>&1); then
+            printf 'Installer unexpectedly replaced an existing CLI.\n' >&2
+            exit 1
+        fi
+        [[ $(cat "$work/$fixture/bin/$service") = 'unrelated command' ]]
+        rm -- "$work/$fixture/bin/$service"
+    fi
     (manage "$fixture" install "$candidate" >"$work/onboarding")
     cmp "$config/gateway.json" "$work/supplied-policy"
     unit="$work/$fixture/units/$service.service"
@@ -129,12 +188,37 @@ for fixture in --user --system; do
     systemd-analyze verify --man=no --generators=no "$unit"
 
     (manage "$fixture" uninstall >/dev/null)
-    [[ ! -e $unit && ! -e $binary && -f $config/state-sentinel ]]
+    [[ ! -e $unit && -f $config/state-sentinel ]]
+    if [[ $fixture = --system ]]; then
+        [[ ! -e $binary ]]
+    else
+        cmp -- "$binary" "$work/updated"
+        # Shared user commands survive service uninstall; use the same existing binary.
+        cp -- "$binary" "$work/reinstall"
+    fi
     cmp -- "$config/bootstrap-key" "$work/key-before"
     cmp -- "$config/gateway.json" "$work/policy-before"
-    (manage "$fixture" install "$candidate" >/dev/null)
+    if [[ $fixture = --user ]]; then
+        (manage "$fixture" install "$work/reinstall" >/dev/null)
+    else
+        (manage "$fixture" install "$candidate" >/dev/null)
+    fi
     cmp -- "$config/bootstrap-key" "$work/key-before"
     cmp -- "$config/gateway.json" "$work/policy-before"
+    if [[ $fixture = --system ]]; then
+        [[ $(stat -c %a "$work/$fixture") = 711 ]]
+        [[ $(stat -c %a "$sibling") = 700 && $(stat -c %a "$sibling/config.yaml") = 600 ]]
+        grep -Fxq 'sibling fixture policy' "$sibling/config.yaml"
+        # A pre-existing traversal-capable mode is preserved as well.
+        chmod 0755 "$work/$fixture"
+        (manage "$fixture" install "$candidate" >/dev/null)
+        [[ $(stat -c %a "$work/$fixture") = 755 ]]
+        # An administrator's later restricted mode does not prevent removal.
+        chmod 0700 "$work/$fixture"
+        (manage "$fixture" uninstall >/dev/null)
+        [[ $(stat -c %a "$work/$fixture") = 700 && ! -e $unit ]]
+        grep -Fxq 'sibling fixture policy' "$sibling/config.yaml"
+    fi
     printf 'Verified %s install, idempotence, update, uninstall, reinstall and unit syntax.\n' "$fixture"
 done
 if cmp -s "$work/--user/config/bootstrap-key" "$work/--system/config/bootstrap-key"; then
@@ -154,8 +238,9 @@ if [[ ${2:-} = --live ]]; then
     admin_port=0
     agent_port=0
     auto_config="$work/--user/config"
+    unit_config=$auto_config
     render_unit |
-        sed -e "s|%E/$service/|$auto_config/|g" -e "s|%S/$service/|%S/$fixture_service/|g" -e "s|%t/$service/|%t/$fixture_service/|g" \
+        sed -e "s|%S/$service/|%S/$fixture_service/|g" -e "s|%t/$service/|%t/$fixture_service/|g" \
             -e "s|Directory=$service\$|Directory=$fixture_service|" -e "s|WorkingDirectory=%S/$service\$|WorkingDirectory=%S/$fixture_service|" >"$unit"
     systemctl --user link --runtime "$unit"
     systemctl --user start "$live_name"
