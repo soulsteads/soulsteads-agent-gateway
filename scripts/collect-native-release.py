@@ -10,9 +10,15 @@ import re
 import shutil
 import struct
 import subprocess
+import sys
 import tarfile
 import tempfile
 import tomllib
+
+# Build-time helper, pinned and verified in vendor/soulsteads-platform.sha256.
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vendor" / "soulsteads-platform"))
+from platform_release import generate_checksums, read_manifest
 
 NAME = "soulsteads-agent-gateway"
 ARTIFACT = "gateway-native-"
@@ -263,10 +269,9 @@ def collect(directory, output, common):
         write_json(staging / "provenance.json", receipt)
         manifest = {name: value for name, (_, value) in validated.items()}
         manifest["provenance.json"] = sha256(staging / "provenance.json")
-        (staging / "SHA256SUMS").write_text(
-            "".join(f"{value}  {name}\n" for name, value in sorted(manifest.items())),
-            encoding="ascii",
-        )
+        checksum_file = generate_checksums(staging, manifest)
+        require(read_manifest(checksum_file.read_bytes(), manifest) == manifest,
+                "Aggregate manifest differs from verified checksums")
         staging.rename(output)
     return receipt
 

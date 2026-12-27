@@ -25,6 +25,8 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
+      - name: Verify pinned Platform release helper
+        run: cd vendor && shasum -a 256 -c soulsteads-platform.sha256
       - name: Install Rust toolchain
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
       - name: Cache compiled Rust dependencies
@@ -61,6 +63,8 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
+      - name: Verify pinned Platform release helper
+        run: cd vendor && shasum -a 256 -c soulsteads-platform.sha256
       - name: Install the published release through the README entry point
         shell: bash
         run: |
@@ -89,6 +93,8 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Build gateway
         run: cargo build --locked
+      - name: Test native release collector offline
+        run: python3 -B tests/test_collect_native_release.py
       - name: Test Python fixtures
         run: |
           python3 -B -m unittest discover -s plugins/bitwarden -p 'test_*.py' -v
@@ -122,6 +128,8 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
+      - name: Verify pinned Platform release helper
+        run: cd vendor && shasum -a 256 -c soulsteads-platform.sha256
       - name: Build packaged image
         run: docker build --tag soulsteads-agent-gateway:ci .
       - name: Test packaged gateway with no external network
