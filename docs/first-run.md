@@ -13,10 +13,9 @@
 
 Before starting, save your policy as `gateway.json` in your private Gateway directory:
 
-- Linux: `${XDG_CONFIG_HOME:-$HOME/.config}/soulsteads-agent-gateway/`.
-- macOS: `~/Library/Application Support/Soulsteads Gateway/`.
+- Linux and macOS: `~/.soulsteads/gateway/`.
 
-1. Set the directory to mode 0700 and policy file to 0600.
+1. Create the shared `~/.soulsteads/` and Gateway directories privately (mode 0700) and the policy file with mode 0600.
 2. Define at least one operation under `routes`, giving it a name, fixed `method` and fixed `url`.
 3. Define at least one agent under `agents`. List that operation only under the agent allowed to use it.
 4. Start with a read your agent actually needs. Only add provider credentials if required, following the [credential guide](provider-custody.md); never paste credentials into the operation URL.
@@ -30,7 +29,7 @@ Use the binary from either Bash or Homebrew. Run these commands in a logged-in s
 **Linux (systemd user session)**
 
 ```bash
-export PATH="$HOME/.local/bin:$PATH"
+export PATH="$HOME/.soulsteads/bin:$PATH"
 curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-gateway/main/scripts/install-service.sh -o gateway-service.sh &&
   bash gateway-service.sh --user install "$(command -v soulsteads-agent-gateway)"
 ```
@@ -38,19 +37,18 @@ curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-gateway
 **macOS (LaunchAgent)**
 
 ```bash
-export PATH="$HOME/.local/bin:$PATH"
+export PATH="$HOME/.soulsteads/bin:$PATH"
 curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-gateway/main/scripts/install-launch-agent.py -o gateway-service.py &&
   python3 gateway-service.py "$(command -v soulsteads-agent-gateway)" &&
   launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/org.soulsteads.agent-gateway.plist"
 ```
 
-Both use your existing policy and publish a loopback-only console. If port 8080 or 8081 is already in use, check whether a Gateway is already running. Don't stop a different service to free a port. If you want to run Gateway without registering a service, see the [foreground command](#run-in-the-foreground).
+The new defaults apply to fresh installs; no legacy files are migrated. Both use your existing policy and publish a loopback-only console. If port 8080 or 8081 is already in use, check whether a Gateway is already running. Don't stop a different service to free a port. If you want to run Gateway without registering a service, see the [foreground command](#run-in-the-foreground).
 
 ## Make it yours
 
 1. Open [your local Gateway console](http://127.0.0.1:8081/console). On first start, open the **bootstrap key file** privately and paste its contents into **Bootstrap key**:
-   - Linux: `${XDG_CONFIG_HOME:-$HOME/.config}/soulsteads-agent-gateway/bootstrap-key`.
-   - macOS: `~/Library/Application Support/Soulsteads Gateway/bootstrap-key`.
+   - Linux and macOS: `~/.soulsteads/gateway/bootstrap-key`.
 2. Choose a username and password and select **Create owner account**. Later sign-ins use that username and password, not the bootstrap key.
 3. In the Dashboard, select your agent and verify you see only the operations you assigned. Then [issue a workload key](operator-console.md) for that agent when you're ready to connect it.
 
@@ -73,16 +71,15 @@ If your machine has no user-service manager, use the same installed binary, poli
 ```bash
 (
   set -eu
-  export PATH="$HOME/.local/bin:$PATH"
+  export PATH="$HOME/.soulsteads/bin:$PATH"
   gateway=$(command -v soulsteads-agent-gateway) || {
     printf 'Install Agent Gateway first, or set gateway to the unpacked executable.\n' >&2
     exit 1
   }
   umask 077
-  config="${XDG_CONFIG_HOME:-$HOME/.config}/soulsteads-agent-gateway"
+  config="$HOME/.soulsteads/gateway"
   state="${XDG_STATE_HOME:-$HOME/.local/state}/soulsteads-agent-gateway"
   if [[ $(uname -s) = Darwin ]]; then
-    config="$HOME/Library/Application Support/Soulsteads Gateway"
     state="$config"
   fi
   mkdir -p -- "$config" "$state"

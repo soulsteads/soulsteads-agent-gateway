@@ -44,7 +44,8 @@ def install(binary, home, admin_port=8081, agent_port=8080):
     if not 1 <= min(admin_port, agent_port) <= max(admin_port, agent_port) <= 65535 or admin_port == agent_port:
         raise ValueError("choose two distinct TCP ports between 1 and 65535")
     home = home.resolve(strict=True)
-    state = home / "Library/Application Support/Soulsteads Gateway"
+    suite = home / ".soulsteads"
+    state = suite / "gateway"
     unit_dir = home / "Library/LaunchAgents"
     unit = unit_dir / f"{LABEL}.plist"
     if unit.exists() or unit.is_symlink():
@@ -54,6 +55,7 @@ def install(binary, home, admin_port=8081, agent_port=8080):
     socket = state / "admin.sock"
     if len(os.fsencode(socket)) >= 104:
         raise ValueError("the macOS home path is too long for the admin socket")
+    private_directory(suite)
     private_directory(state)
     unit_dir.mkdir(parents=True, exist_ok=True)
     info = unit_dir.lstat()

@@ -48,3 +48,26 @@ fn a_positional_path_is_read_even_when_it_looks_like_an_option() {
         "{output:?}"
     );
 }
+
+#[test]
+fn no_argument_uses_the_private_home_policy() {
+    let mut random = [0u8; 8];
+    getrandom::fill(&mut random).unwrap();
+    let home = std::env::temp_dir().join(format!(
+        "gateway-layout-{:016x}",
+        u64::from_ne_bytes(random)
+    ));
+    std::fs::create_dir(&home).unwrap();
+    let dir = home.join(".soulsteads/gateway");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("gateway.json"), b"not a policy").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_soulsteads-agent-gateway"))
+        .env_clear()
+        .env("HOME", &home)
+        .output()
+        .expect("run Gateway with default config");
+    std::fs::remove_dir_all(home).unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("expected ident"), "{stderr}");
+}
