@@ -1,5 +1,17 @@
 {
   "components": {
+    "python-cargo-deps": {
+      "bytes": 1005,
+      "file": "platform_cargo_deps.py",
+      "sha256": "19f1ffef59d7e450f953328687385617828909afefb8e6f82a16dde03d7097e4",
+      "source": "tooling/platform_cargo_deps.py"
+    },
+    "python-elf-projection": {
+      "bytes": 2180,
+      "file": "platform_elf_projection.py",
+      "sha256": "9a08e9813bcd0694e4fc21bb6aff1b25c890b7adaf9e7e5f3775da9312b56b22",
+      "source": "tooling/platform_elf_projection.py"
+    },
     "python-release": {
       "bytes": 9941,
       "file": "platform_release.py",

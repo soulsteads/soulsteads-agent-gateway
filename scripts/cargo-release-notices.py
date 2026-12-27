@@ -6,30 +6,16 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import runpy
 
 notice_name = re.compile(r"^(LICEN[CS]E|COPYING|NOTICE|COPYRIGHT)([._-]|$)|-LICENSE$", re.I)
 safe_package = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.+-]*")
 
 
-def linked_dependencies(metadata):
-    graph = metadata["resolve"]
-    nodes = {node["id"]: node for node in graph["nodes"]}
-    root = graph["root"]
-    if root not in nodes:
-        raise ValueError("Use the application manifest with a single root package.")
-    pending = [root]
-    included = set()
-    while pending:
-        current = pending.pop()
-        if current in included:
-            continue
-        included.add(current)
-        pending.extend(
-            item["pkg"] for item in nodes[current]["deps"]
-            if any(kind["kind"] != "dev" for kind in item["dep_kinds"])
-        )
-    return included - {root}
-
+# Build-owned, pinned component; native CI checks the exact source bundle.
+linked_dependencies = runpy.run_path(str(
+    Path(__file__).resolve().parents[1] / "vendor/soulsteads-platform/platform_cargo_deps.py"
+))["linked_dependencies"]
 
 def collect(metadata, target, supplemental, output):
     included = linked_dependencies(metadata)
