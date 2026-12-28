@@ -9,6 +9,8 @@
 3. [Enroll the owner and check the agent's scope](#make-it-yours).
 [Install the released Gateway](../README.md#install-gateway) with Bash, Homebrew, or a [native package](native-releases.md). Then add your policy and register Gateway under your own account. No checkout or `sudo` is needed for a released binary. To select the version in this guide or build official main locally, use the same Bash entry point ending in `| bash -s -- --version v0.2.0` or `| bash -s -- --source`. Source builds require Git, Python 3 for source verification, the supported Rust toolchain and native build prerequisites.
 
+To try a published prerelease, use its exact tag with `--version`. If builds for other platforms are still pending, the installer needs `jq` to verify GitHub release metadata and install only the available, verified archive for your host. The default remains the latest stable release.
+
 ## Define what your agent may do
 
 Before starting, save your policy as `gateway.json` in your private Gateway directory:
