@@ -58,7 +58,7 @@ Gateway contrôle les actions auprès des services externes ; [Model Router](htt
 **Bash**
 
 ```bash
-(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-gateway/main/install.sh | bash)
+curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-gateway/main/install.sh | bash
 ```
 
 **Homebrew** (avec le [tap Soulsteads](https://github.com/soulsteads/soulsteads/blob/main/docs/HOMEBREW.md))
