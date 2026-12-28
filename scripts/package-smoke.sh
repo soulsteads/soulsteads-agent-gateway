@@ -27,7 +27,7 @@ request() {
   docker exec "$container" curl --noproxy '*' --silent --show-error --max-time 2 "$@"
 }
 ready=0
-for attempt in {1..25}; do
+for _ in {1..25}; do
   if request --fail --output /dev/null http://127.0.0.1:8081/console 2>/dev/null; then
     ready=1
     break
@@ -51,4 +51,9 @@ assert_status() {
 }
 assert_status 401 http://127.0.0.1:8080/v1/proxy/rust-repo
 assert_status 404 http://127.0.0.1:8080/console
+docker exec "$container" sh -ec '
+  test -x /usr/local/bin/restricted-network
+  test -r /usr/share/doc/soulsteads-agent-gateway/LICENSE
+  test -r /usr/share/doc/soulsteads-agent-gateway/NOTICE
+'
 printf 'Packaged gateway served the console and kept workload access closed with no network.\n'

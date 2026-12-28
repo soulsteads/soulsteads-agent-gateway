@@ -136,7 +136,11 @@ jobs:
           submodules: false
       - name: Verify pinned Platform source and components
         run: bash scripts/verify-platform-source.sh
-      - name: Build packaged image
-        run: docker build --tag soulsteads-agent-gateway:ci .
+      - name: Build packaged image from a private checkout
+        run: |
+          # Reproduce a checkout created with umask 077.
+          chmod 0600 gateway.example.json LICENSE NOTICE
+          chmod 0700 scripts/restricted-network.sh
+          docker build --tag soulsteads-agent-gateway:ci .
       - name: Test packaged gateway with no external network
         run: bash scripts/package-smoke.sh soulsteads-agent-gateway:ci

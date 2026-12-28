@@ -18,5 +18,10 @@ COPY --from=build /src/target/release/soulsteads-agent-gateway /usr/local/bin/
 COPY scripts/restricted-network.sh /usr/local/bin/restricted-network
 COPY gateway.example.json /etc/agent-gateway/gateway.json
 COPY LICENSE NOTICE /usr/share/doc/soulsteads-agent-gateway/
+# Set file modes after COPY so newly created directories keep their search bit.
+RUN chmod 0755 /usr/local/bin/restricted-network \
+    && chmod 0644 /etc/agent-gateway/gateway.json \
+        /usr/share/doc/soulsteads-agent-gateway/LICENSE \
+        /usr/share/doc/soulsteads-agent-gateway/NOTICE
 USER 65534:65534
 CMD ["soulsteads-agent-gateway", "/etc/agent-gateway/gateway.json"]
