@@ -47,3 +47,8 @@ python3 -B scripts/verify-platform-legal.py
 # 3acb9dde07738eebe58d3f11fbcb55e620de1c2619c4439c6dd1fc27977f0f2e
 printf '%s  %s\n' '63f909549c59d375affb37ab40a3cf3dc72198af565256afda91589af4079866' 'vendor/soulsteads-build.sha256' | shasum -a 256 -c -
 (cd vendor && shasum -a 256 -c soulsteads-build.sha256)
+
+# Self-contained root installer generated from separately reviewed Platform
+# 3e17c0f9440ac65643f5184431249c865fe5781a (not the runtime gitlink).
+[[ -f install.sh && ! -L install.sh && -x install.sh ]]
+printf '%s  %s\n' '2254b5d30ef632fa0f3f0bff25b6019d2911dae9a0c347c3994f6b9d03d5d8f6' 'install.sh' | shasum -a 256 -c -

@@ -83,3 +83,7 @@ for the separate GitHub draft, asset readback, and publication steps. The
 qualification workflow has read-only repository permissions. The existing
 [signed OCI procedure](releases.md) uses an explicitly selected local image tag
 and a signing key, independently of the native GitHub release.
+
+## Maintain the root installer
+
+`install.sh` is self-contained generated Bash from [Platform at `3e17c0f`](https://github.com/soulsteads/soulsteads-platform/tree/3e17c0f9440ac65643f5184431249c865fe5781a/tooling/installer). Maintainers can reproduce it from that exact Platform checkout with `python3 -B tooling/installer/generate_dynamic.py gateway --check /absolute/path/to/install.sh`. The existing source verification hook checks the independently fixed generated-script SHA-256. No runtime Platform fetch is needed. The installed CLI is checked against the selected release version; a differing existing executable is not overwritten.
