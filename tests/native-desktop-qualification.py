@@ -9,6 +9,7 @@ import tempfile
 import threading
 import time
 from urllib.parse import parse_qs, urlsplit
+from native_gateway_console import qualify_console
 
 PAGE = b"""<!doctype html><title>Gateway native qualification</title>
 <h1>Gateway native qualification</h1><script>
@@ -77,35 +78,65 @@ def await_record(fixture, predicate, child, log, timeout=30):
     raise AssertionError(f"No expected synthetic native response: {log.read_text()[-2000:]}")
 
 def memory_kib(pid):
-    """Measure owned process and descendants only; PSS avoids shared-page double-counting."""
-    pids = {pid}
+    """Measure this process and discovered descendants, marking unknown coverage."""
+    def identity(process):
+        try:
+            fields = Path("/proc", str(process), "stat").read_text().rsplit(")", 1)[1].split()
+            return fields[19]  # starttime, stable for this process lifetime
+        except (FileNotFoundError, ProcessLookupError, PermissionError):
+            return None
+
+    pids = {pid: identity(pid)}
     queue = [pid]
+    incomplete_tree = False
     while queue:
         parent = queue.pop()
-        for task_children in Path("/proc", str(parent), "task").glob("*/children"):
+        if pids[parent] is None or identity(parent) != pids[parent]:
+            incomplete_tree = True
+            continue
+        try:
+            paths = list(Path("/proc", str(parent), "task").glob("*/children"))
+        except (FileNotFoundError, ProcessLookupError, PermissionError):
+            incomplete_tree = True
+            continue
+        if not paths:
+            incomplete_tree = True
+        for task_children in paths:
             try:
                 children = [int(p) for p in task_children.read_text().split()]
-            except (FileNotFoundError, ProcessLookupError):
+            except (FileNotFoundError, ProcessLookupError, PermissionError):
+                incomplete_tree = True
                 continue
             for child in children:
                 if child not in pids:
-                    pids.add(child)
+                    pids[child] = identity(child)
                     queue.append(child)
     result = {"Rss": 0, "Pss": 0}
-    for process in pids:
+    measured = 0
+    for process, expected in pids.items():
+        if expected is None or identity(process) != expected:
+            continue
         try:
+            sample = {}
             for line in Path("/proc", str(process), "smaps_rollup").read_text().splitlines():
                 key, _, rest = line.partition(":")
                 if key in result:
-                    result[key] += int(rest.split()[0])
+                    sample[key] = int(rest.split()[0])
+            if set(sample) == set(result) and identity(process) == expected:
+                for key, value in sample.items():
+                    result[key] += value
+                measured += 1
         except (FileNotFoundError, ProcessLookupError, PermissionError):
             pass
-    return result, len(pids)
+    return result, measured, len(pids), incomplete_tree
 
 def qualify(headless, gui):
     with tempfile.TemporaryDirectory(prefix="gateway-native-desktop-") as tmp:
         root = Path(tmp)
-        env = dict(os.environ, GDK_BACKEND="x11")
+        allowed_env = ("PATH", "LANG", "LC_ALL", "DISPLAY", "XAUTHORITY",
+                       "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR")
+        env = {name: os.environ[name] for name in allowed_env if name in os.environ}
+        env["GDK_BACKEND"] = "x11"
         for name in ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"):
             path = root / name.lower()
             path.mkdir(mode=0o700)
@@ -133,8 +164,13 @@ def qualify(headless, gui):
             assert query == {"desktop": ["gateway"], "bridge": ["false"]}, query
             time.sleep(3)
             assert child.poll() is None
-            memory, count = memory_kib(child.pid)
-            print(f"Native idle app and {count - 1} descendant processes: RSS {memory['Rss']} KiB, PSS {memory['Pss']} KiB")
+            memory, measured, total, incomplete_tree = memory_kib(child.pid)
+            if measured:
+                print(f"Native idle RSS {memory['Rss']} KiB, PSS {memory['Pss']} KiB from {measured}/{total} discovered owned processes; {total-measured} unknown.")
+            else:
+                print(f"Native idle memory unknown for {total} discovered owned processes.")
+            if incomplete_tree:
+                print("Process-tree enumeration was incomplete; total footprint is unknown.")
         # Wrong identified product must not execute the page's script.
         with server("messaging") as fixture, app(gui, env, fixture.server_port, log) as child:
             await_record(fixture, lambda row: row[0] == "/console", child, log)
@@ -142,6 +178,9 @@ def qualify(headless, gui):
             assert child.poll() is None
             assert not any(row[0] == "/record" for row in fixture.records)
         print("Both same-name variants verified: headless browser guidance, native document in actual WebKit, wrong-product refusal.")
+        # Existing synthetic renderer tests complement this actual service and
+        # native owner journey; do not claim the synthetic page is Gateway.
+        qualify_console(gui, root, env)
 
 if __name__ == "__main__":
     qualify(*(Path(p).resolve(strict=True) for p in sys.argv[1:]))
