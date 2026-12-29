@@ -1336,8 +1336,68 @@ fn bootstrap_key(
     }
 }
 
+fn main() -> Result<(), Box<dyn Error>> {
+    if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("app")) {
+        return launch_app();
+    }
+    run_cli()
+}
+
+// App must execute on the original main thread, before creating a Tokio runtime.
+fn launch_app() -> Result<(), Box<dyn Error>> {
+    use clap::Parser;
+    #[derive(Parser)]
+    #[command(
+        name = "soulsteads-agent-gateway app",
+        about = "Open the independently installed Gateway desktop app."
+    )]
+    struct AppArgs {
+        #[arg(long, value_parser = clap::value_parser!(u16).range(1..))]
+        port: Option<u16>,
+        /// Open a fresh installation's private enrollment launcher.
+        #[arg(long)]
+        open_setup: Option<std::path::PathBuf>,
+    }
+    let args = AppArgs::parse_from(
+        std::iter::once(std::ffi::OsString::from("soulsteads-agent-gateway app"))
+            .chain(env::args_os().skip(2)),
+    );
+    let preference = product_app::preferred_port("gateway", args.port)?;
+    let directory = env::var_os("GATEWAY_LOCAL_REGISTRATION_DIR")
+        .map(std::path::PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| {
+            env::var_os("HOME")
+                .map(std::path::PathBuf::from)
+                .filter(|path| path.is_absolute())
+                .map(|home| home.join(".soulsteads/gateway"))
+        });
+    let pending = if let Some(path) = args.open_setup.as_deref() {
+        path.parent()
+            .and_then(local_setup::pending_setup_app)
+            .filter(|(_, candidate)| candidate == path)
+    } else {
+        directory
+            .as_deref()
+            .and_then(local_setup::pending_setup_app)
+    };
+    let port = preference
+        .or_else(|| pending.as_ref().map(|(port, _)| *port))
+        .or_else(|| {
+            let bind: SocketAddr = env::var("GATEWAY_ADMIN_BIND").ok()?.parse().ok()?;
+            (bind.ip() == std::net::Ipv4Addr::LOCALHOST && bind.port() != 0)
+                .then_some(bind.port())
+        });
+    let open_setup = args.open_setup.or_else(|| {
+        pending
+            .filter(|(setup_port, _)| Some(*setup_port) == port)
+            .map(|(_, path)| path)
+    });
+    product_app::launch("gateway", port, open_setup.as_deref()).map_err(Into::into)
+}
+
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn Error>> {
+async fn run_cli() -> Result<(), Box<dyn Error>> {
     const USAGE: &str = "usage: soulsteads-agent-gateway <config.json>";
     let config_path = env::args_os().nth(1);
     match config_path.as_deref().and_then(std::ffi::OsStr::to_str) {
@@ -1349,57 +1409,6 @@ async fn main() -> Result<(), Box<dyn Error>> {
         }
         Some("storage") => return storage_cli::run().await,
         Some("service") => return service_cli::run().map_err(Into::into),
-        Some("app") => {
-            use clap::Parser;
-            #[derive(Parser)]
-            #[command(
-                name = "soulsteads-agent-gateway app",
-                about = "Open the independently installed Gateway desktop app."
-            )]
-            struct AppArgs {
-                #[arg(long, value_parser = clap::value_parser!(u16).range(1..))]
-                port: Option<u16>,
-                /// Open a fresh installation's private enrollment launcher.
-                #[arg(long)]
-                open_setup: Option<std::path::PathBuf>,
-            }
-            let args = AppArgs::parse_from(
-                std::iter::once(std::ffi::OsString::from("soulsteads-agent-gateway app"))
-                    .chain(env::args_os().skip(2)),
-            );
-            let preference = product_app::preferred_port("gateway", args.port)?;
-            let directory = env::var_os("GATEWAY_LOCAL_REGISTRATION_DIR")
-                .map(std::path::PathBuf::from)
-                .filter(|path| path.is_absolute())
-                .or_else(|| {
-                    env::var_os("HOME")
-                        .map(std::path::PathBuf::from)
-                        .filter(|path| path.is_absolute())
-                        .map(|home| home.join(".soulsteads/gateway"))
-                });
-            let pending = if let Some(path) = args.open_setup.as_deref() {
-                path.parent()
-                    .and_then(local_setup::pending_setup_app)
-                    .filter(|(_, candidate)| candidate == path)
-            } else {
-                directory
-                    .as_deref()
-                    .and_then(local_setup::pending_setup_app)
-            };
-            let port = preference
-                .or_else(|| pending.as_ref().map(|(port, _)| *port))
-                .or_else(|| {
-                    let bind: SocketAddr = env::var("GATEWAY_ADMIN_BIND").ok()?.parse().ok()?;
-                    (bind.ip() == std::net::Ipv4Addr::LOCALHOST && bind.port() != 0)
-                        .then_some(bind.port())
-                });
-            let open_setup = args.open_setup.or_else(|| {
-                pending
-                    .filter(|(setup_port, _)| Some(*setup_port) == port)
-                    .map(|(_, path)| path)
-            });
-            return product_app::launch("gateway", port, open_setup.as_deref()).map_err(Into::into);
-        }
         Some("--version") => {
             println!("soulsteads-agent-gateway {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
