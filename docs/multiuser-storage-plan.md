@@ -10,7 +10,7 @@ assessment, not a new release capability or deployment instruction.
 ## Current trust boundary
 
 This assessment is based on Gateway main
-[c4a38165](https://github.com/soulsteads/soulsteads-agent-gateway/commit/c4a3816523004b8c7384f8bc25ce2580c8f627a1).
+[c4a38165](https://github.com/soulsteads/soulsteads-agent-gateway/commit/c4a381652300).
 
 | Boundary | What the current source establishes |
 | --- | --- |

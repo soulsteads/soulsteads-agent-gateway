@@ -74,9 +74,11 @@ jq '{revision,tree,run_id,run_attempt,event,ref,eligible_for_staging}' provenanc
 
 Check all six packages, the source tree, commit, and run identity against the
 qualification record. The aggregate must report `workflow_dispatch`,
-`refs/heads/main`, and `eligible_for_staging: true`. Pull-request artifacts
-verify the same package matrix on the merge preview and are for review.
-If a matrix attempt fails, rerun all jobs so each input comes from the same attempt.
+`refs/heads/main`, and `eligible_for_staging: true`. Routine PRs run the
+preflight. To qualify all four native platforms and collect the six packages,
+dispatch the native package workflow on the exact tested main revision.
+If a matrix attempt fails, rerun all jobs so each input comes from the same
+attempt.
 
 Hand off the verified aggregate and exact main commit to the release operator
 for the separate GitHub draft, asset readback, and publication steps. The
@@ -86,4 +88,21 @@ and a signing key, independently of the native GitHub release.
 
 ## Maintain the root installer
 
-`install.sh` is self-contained generated Bash from [Platform at `147755ea`](https://github.com/soulsteads/soulsteads-platform/tree/147755eab640fb8271acab05cb8f6dd97f81062c/tooling/installer). Maintainers can reproduce it from that exact Platform checkout with `python3 -B tooling/installer/generate_dynamic.py gateway --check /absolute/path/to/install.sh`. The existing source verification hook checks the independently fixed generated-script SHA-256. No runtime Platform fetch is needed. The installed CLI is checked against the selected release version; a differing existing executable is not overwritten.
+The self-contained root `install.sh` uses the verified Platform release
+installer with Gateway-specific completion hooks. Its exact Platform source
+revision and complete wrapper digest are independently pinned in
+`scripts/verify-platform-source.sh`; maintainers regenerate the inner body
+with `python3 -B tooling/installer/generate_dynamic.py gateway --with-release-hooks`
+and preserve the reviewed product hooks and exact shared service helper.
+No runtime Platform fetch is needed.
+
+Run the same install command to update an existing safe executable at
+`~/.soulsteads/bin/soulsteads-agent-gateway`. It verifies the selected version
+before replacing the executable atomically. Identical bytes leave the executable
+in place; source builds and custom install paths refuse to overwrite a different
+binary. The installer does not change policy or require enrollment again.
+On Linux, it restarts only a matching already-running user service; stopped
+or unrelated services stay untouched. On macOS, restart the existing service
+yourself if needed. Use an exact `--version` to keep a prerelease or choose an
+older binary. Binary selection does not roll back the database or policy; take
+a compatible [backup](recovery.md) before changing to an older release.

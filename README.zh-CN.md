@@ -4,7 +4,7 @@
 
 本文为简体中文译本；英文 README 为权威版本。界面及链接文档可能仅提供英文。
 
-<!-- English source: README.md at 55c682bebf94f1a68c326278af118e11cf6c89fa (blob c81d8928b49e8a9e4016c2d311e9c4695648ef20). -->
+<!-- English source: README.md at 55c682bebf94 (blob c81d8928b49e). -->
 
 ![Agent Gateway——决定哪些操作可以通过。](assets/masthead.svg)
 
