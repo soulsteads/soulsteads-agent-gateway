@@ -6,14 +6,14 @@ Choose the appropriate release asset and verify its checksum before installing. 
 
 Choose the archive for your operating system and CPU. Both Linux targets also have a Debian package.
 
-| Host | Native archive | Debian package for 0.2.0 |
+| Host | Native archive | Debian package for v0.3.1 |
 | --- | --- | --- |
-| Linux x86-64 | `soulsteads-agent-gateway-linux-x86_64.tar.gz` | `soulsteads-agent-gateway_0.2.0-1_amd64.deb` |
-| Linux ARM64 | `soulsteads-agent-gateway-linux-aarch64.tar.gz` | `soulsteads-agent-gateway_0.2.0-1_arm64.deb` |
+| Linux x86-64 | `soulsteads-agent-gateway-linux-x86_64.tar.gz` | `soulsteads-agent-gateway_0.3.1-1_amd64.deb` |
+| Linux ARM64 | `soulsteads-agent-gateway-linux-aarch64.tar.gz` | `soulsteads-agent-gateway_0.3.1-1_arm64.deb` |
 | macOS Intel | `soulsteads-agent-gateway-macos-x86_64.tar.gz` | |
 | macOS Apple silicon | `soulsteads-agent-gateway-macos-arm64.tar.gz` | |
 
-Linux binaries use glibc. The Ubuntu 24.04 qualification runners use glibc 2.39.
+The v0.3.1 Linux archives require glibc 2.39 or newer. The Ubuntu 24.04 qualification runners use glibc 2.39.
 Read the exact architecture-specific floor in `provenance.json` under
 `platforms.<platform>.glibc` before deploying a tar archive. Check your host with
 `getconf GNU_LIBC_VERSION`. Debian also checks the recorded `libc6` and other
@@ -37,7 +37,7 @@ checksum=$(awk -v asset="$asset" '$2==asset{print; n++} END{exit n!=1}' SHA256SU
 For Debian, verify the package in the same way using its filename, then install it.
 
 ```sh
-sudo apt-get install ./soulsteads-agent-gateway_0.2.0-1_amd64.deb
+sudo apt-get install ./soulsteads-agent-gateway_0.3.1-1_amd64.deb
 soulsteads-agent-gateway --version
 ```
 

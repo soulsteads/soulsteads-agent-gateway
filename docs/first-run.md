@@ -2,12 +2,12 @@
 
 [Back to all guides](guide.md)
 
-**Goal:** start one private Gateway and give one agent just the operation you want it to use. The installer defaults to the latest stable GitHub release; this walkthrough describes v0.2.0. Current-source features and managed deployments have separate qualification; for example, the current-source [console guide](operator-console.md) labels the bootstrap key as a one-time enrollment code.
+**Goal:** start one private Gateway and give one agent just the operation you want it to use. The installer defaults to the latest stable GitHub release. This walkthrough uses v0.3.1, including its first-owner setup. See [qualification results](qualification.md) for the separate limits of managed deployments and source previews.
 
 1. [Define one operation](#define-what-your-agent-may-do).
 2. [Start the private service](#start-your-user-service), or use the [foreground alternative](#run-in-the-foreground).
 3. [Enroll the owner and check the agent's scope](#make-it-yours).
-[Install the released Gateway](../README.md#install-gateway) with Bash, Homebrew, or a [native package](native-releases.md). Then add your policy and register Gateway under your own account. No checkout or `sudo` is needed for a released binary. To select the version in this guide or build official main locally, use the same Bash entry point ending in `| bash -s -- --version v0.2.0` or `| bash -s -- --source`. Source builds require Git, Python 3 for source verification, the supported Rust toolchain and native build prerequisites.
+[Install the released Gateway](../README.md#install-gateway) with Bash, Homebrew, or a [native package](native-releases.md). Then add your policy and register Gateway under your own account. No checkout or `sudo` is needed for a released binary. To select the version in this guide or build official main locally, use the same Bash entry point ending in `| bash -s -- --version v0.3.1` or `| bash -s -- --source`. Source builds require Git, Python 3 for source verification, the supported Rust toolchain and native build prerequisites.
 
 To try a published prerelease, use its exact tag with `--version`. If builds for other platforms are still pending, the installer needs `jq` to verify GitHub release metadata and install only the available, verified archive for your host. The default remains the latest stable release.
 
@@ -49,9 +49,9 @@ The new defaults apply to fresh installs; no legacy files are migrated. Both use
 
 ## Make it yours
 
-1. Open [your local Gateway console](http://127.0.0.1:8081/console). On first start, open the **bootstrap key file** privately and paste its contents into **Bootstrap key**:
+1. Open [your local Gateway console](http://127.0.0.1:8081/console). On first start, open the **bootstrap key file** privately and paste its contents into **One-time enrollment code**:
    - Linux and macOS: `~/.soulsteads/gateway/bootstrap-key`.
-2. Choose a username and password and select **Create owner account**. Later sign-ins use that username and password, not the bootstrap key.
+2. Choose a username and password and select **Create account**. Later sign-ins use that username and password, not the bootstrap key.
 3. In the Dashboard, select your agent and verify you see only the operations you assigned. Then [issue a workload key](operator-console.md) for that agent when you're ready to connect it.
 
 No sample operations, provider credentials, or agent keys are installed by default. The console only listens on this machine; see [deployment options](containers.md) for remote or isolated workloads.
