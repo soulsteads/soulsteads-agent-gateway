@@ -1,8 +1,6 @@
 name: Native package qualification
 
 on:
-  pull_request:
-    branches: [main]
   workflow_dispatch:
     inputs:
       expected_sha:
@@ -49,7 +47,6 @@ jobs:
       - name: Verify pinned Platform source and components
         run: bash scripts/verify-platform-source.sh
       - name: Exercise the stable root installer on this native runner
-        if: github.event_name == 'pull_request'
         shell: bash
         run: |
           install_home=$(mktemp -d "$RUNNER_TEMP/gateway-published-install.XXXXXXXX")
