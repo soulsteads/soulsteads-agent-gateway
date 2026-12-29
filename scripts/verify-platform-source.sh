@@ -48,7 +48,10 @@ python3 -B scripts/verify-platform-legal.py
 printf '%s  %s\n' '63f909549c59d375affb37ab40a3cf3dc72198af565256afda91589af4079866' 'vendor/soulsteads-build.sha256' | shasum -a 256 -c -
 (cd vendor && shasum -a 256 -c soulsteads-build.sha256)
 
-# Self-contained root installer generated from separately reviewed Platform
-# 147755eab640fb8271acab05cb8f6dd97f81062c (not the runtime gitlink).
+# Generated root installer wrapper, independently pinned to public Platform
+# 09b3be7a08c2f7624a92e8a3aad141b46aefbeaf (upgrade helper, not the runtime gitlink).
+# Reproduce inner: generate_dynamic.py gateway --with-release-hooks
+# Generated body SHA-256: 85ca9440860733d371378ff450bbdbb6540ac285a8043aa89ed1b5d354a5d238
+# Shared linux-user-service-upgrade.sh SHA-256: 7729c2664efd1891200999d734007ef4c2457c46568c4473cd918643931be46d
 [[ -f install.sh && ! -L install.sh && -x install.sh ]]
-printf '%s  %s\n' 'fd0bbf76445ba88ccb2b6d05fbb38416ed31e7a482c9cc5876adf4f1c7d8344a' 'install.sh' | shasum -a 256 -c -
+printf '%s  %s\n' '71b7ebaef77da81f8efa3ff8be2d536a37762e6c688eb813dbdc3e6f3f286c8e' 'install.sh' | shasum -a 256 -c -

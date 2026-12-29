@@ -80,6 +80,31 @@ jobs:
           cat install.sh | env HOME="$latest_home" TMPDIR="$latest_home" XDG_CONFIG_HOME="$latest_home/.config" XDG_DATA_HOME="$latest_home/.local/share" bash
           test -x "$latest_home/.soulsteads/bin/soulsteads-agent-gateway"
           "$latest_home/.soulsteads/bin/soulsteads-agent-gateway" --version
+          # Reuse the prior released install with a disposable private policy marker.
+          # Never consult the hosted runner's actual user-service manager.
+          mkdir -m 700 "$qa_home/.soulsteads/gateway" "$qa_home/fixture-tools"
+          printf 'preserve this policy marker\n' > "$qa_home/.soulsteads/gateway/fixture-policy"
+          chmod 600 "$qa_home/.soulsteads/gateway/fixture-policy"
+          cat > "$qa_home/fixture-tools/systemctl" <<'SH'
+          #!/usr/bin/env bash
+          printf '%s\n' "$*" >> "$INSTALLER_TEST_SERVICE_LOG"
+          exit 1
+          SH
+          chmod 700 "$qa_home/fixture-tools/systemctl"
+          prior_inode=$(stat -c %i "$qa_home/.soulsteads/bin/soulsteads-agent-gateway")
+          cat install.sh | env HOME="$qa_home" TMPDIR="$qa_home" XDG_CONFIG_HOME="$qa_home/.config" XDG_DATA_HOME="$qa_home/.local/share" PATH="$qa_home/fixture-tools:$PATH" INSTALLER_TEST_SERVICE_LOG="$qa_home/manager.log" bash
+          cmp "$qa_home/.soulsteads/bin/soulsteads-agent-gateway" "$latest_home/.soulsteads/bin/soulsteads-agent-gateway"
+          test "$(cat "$qa_home/.soulsteads/gateway/fixture-policy")" = 'preserve this policy marker'
+          test "$(stat -c %a "$qa_home/.soulsteads/gateway/fixture-policy")" = 600
+          current_inode=$(stat -c %i "$qa_home/.soulsteads/bin/soulsteads-agent-gateway")
+          if [[ $("$latest_home/.soulsteads/bin/soulsteads-agent-gateway" --version) != 'soulsteads-agent-gateway 0.2.0' ]]; then
+            test "$current_inode" != "$prior_inode"
+            test "$(wc -l < "$qa_home/manager.log")" = 1
+            grep -Eq '^--user show .*soulsteads-agent-gateway\.service$' "$qa_home/manager.log"
+          else
+            test "$current_inode" = "$prior_inode"
+            test ! -e "$qa_home/manager.log"
+          fi
       - name: Install Rust toolchain
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt --component clippy
       - name: Cache compiled Rust dependencies
