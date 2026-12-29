@@ -25,7 +25,8 @@ mod database;
 mod product_settings;
 #[rustfmt::skip]
 #[path = "../vendor/soulsteads-platform/product_app.rs"]
-mod product_app;
+// Keep the reviewed shared port preferences intact; launch is owned by desktop_dispatch.
+pub mod product_app;
 #[rustfmt::skip]
 #[allow(dead_code)] // The standalone component also exposes APIs outside this embedding.
 #[path = "../vendor/soulsteads-platform/strict_json.rs"]
@@ -49,6 +50,7 @@ mod data_policy;
 mod decision;
 mod decision_settings;
 mod desktop_browser;
+mod desktop_dispatch;
 #[rustfmt::skip]
 #[path = "../vendor/soulsteads-platform/desktop_session.rs"]
 mod desktop_session;
@@ -1349,7 +1351,7 @@ fn launch_app() -> Result<(), Box<dyn Error>> {
     #[derive(Parser)]
     #[command(
         name = "soulsteads-agent-gateway app",
-        about = "Open the independently installed Gateway desktop app."
+        about = "Open the native Gateway desktop when included, or show browser guidance."
     )]
     struct AppArgs {
         #[arg(long, value_parser = clap::value_parser!(u16).range(1..))]
@@ -1388,12 +1390,19 @@ fn launch_app() -> Result<(), Box<dyn Error>> {
             (bind.ip() == std::net::Ipv4Addr::LOCALHOST && bind.port() != 0)
                 .then_some(bind.port())
         });
-    let open_setup = args.open_setup.or_else(|| {
-        pending
-            .filter(|(setup_port, _)| Some(*setup_port) == port)
-            .map(|(_, path)| path)
-    });
-    product_app::launch("gateway", port, open_setup.as_deref()).map_err(Into::into)
+    let port = port.unwrap_or(8081);
+    if args.open_setup.is_some()
+        && !pending.as_ref().is_some_and(|(setup_port, _)| *setup_port == port)
+    {
+        return Err(
+            "The private setup launcher is unavailable, expired, or belongs to another port."
+                .into(),
+        );
+    }
+    let open_setup = pending
+        .filter(|(setup_port, _)| *setup_port == port)
+        .map(|(_, path)| path);
+    desktop_dispatch::launch(port, open_setup.as_deref())
 }
 
 #[tokio::main]
@@ -1404,6 +1413,14 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
         Some("-h" | "--help") => {
             println!(
                 "{USAGE}\n       (default: ~/.soulsteads/gateway/gateway.json; system service: /etc/soulsteads/gateway/gateway.json)\n       soulsteads-agent-gateway app --help\n       soulsteads-agent-gateway service --help\n       soulsteads-agent-gateway storage --help\n       soulsteads-agent-gateway --version\n       soulsteads-agent-gateway -h | --help"
+            );
+            println!(
+                "Desktop mode: {}",
+                if desktop_dispatch::INTEGRATED {
+                    "integrated"
+                } else {
+                    "headless"
+                }
             );
             return Ok(());
         }

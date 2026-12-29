@@ -83,9 +83,11 @@ sudo scripts/install-service.sh --system install /absolute/path/to/soulsteads-ag
 
 The two modes use separate configuration, credentials, state and ports. The system unit uses an isolated service identity with systemd-managed state and runtime permissions. Both modes bind to loopback. The systemd unit loads the bootstrap secret from a credential file. The installer prints the path and leaves the key out of its output.
 
-With the Linux Gateway desktop app installed, open the running console with
-`soulsteads-agent-gateway app`. The CLI looks for the desktop executable
-beside itself and in `~/.soulsteads/bin`. It resolves the port from
+In a Linux graphical session, the [native desktop source-build preview](../gui/README.md)
+opens the running console with `soulsteads-agent-gateway app` in the same executable.
+The normal headless source build prints browser guidance without launching a separate
+helper. Earlier published CLI builds still use an independently installed desktop
+companion. Native macOS integration remains unqualified; use the browser there. It resolves the port from
 `--port PORT`, then `~/.soulsteads/gateway/desktop.port`, then pending setup
 or the local admin listener configured with `GATEWAY_ADMIN_BIND`. Pass
 `--port 9081` for the system service. The app opens a pending private launcher

@@ -76,7 +76,12 @@ jobs:
           cat install.sh | env HOME="$qa_home" TMPDIR="$qa_home" XDG_CONFIG_HOME="$qa_home/.config" XDG_DATA_HOME="$qa_home/.local/share" bash -s -- --version v0.2.0 | tee "$qa_home/install.log"
           grep -Fx 'Default browser URL once configured and started: http://127.0.0.1:8081/console' "$qa_home/install.log"
           grep -F 'No service was started.' "$qa_home/install.log"
-          if grep -Fq '       soulsteads-agent-gateway app --help' <<< "$("$qa_home/.soulsteads/bin/soulsteads-agent-gateway" --help)"; then
+          help=$("$qa_home/.soulsteads/bin/soulsteads-agent-gateway" --help)
+          if [[ $help == *'Desktop mode: integrated'* ]]; then
+            grep -Fx "Native desktop command: $(printf '%q app' "$qa_home/.soulsteads/bin/soulsteads-agent-gateway")" "$qa_home/install.log"
+          elif [[ $help == *'Desktop mode: headless'* ]]; then
+            grep -Fx 'Native desktop is not included in this headless build; use the browser.' "$qa_home/install.log"
+          elif grep -Fq '       soulsteads-agent-gateway app --help' <<< "$help"; then
             grep -Fx "Desktop command (separately installed Linux desktop app required): $(printf '%q app' "$qa_home/.soulsteads/bin/soulsteads-agent-gateway")" "$qa_home/install.log"
           else
             grep -Fx 'Desktop command is not available in this installed build; use the browser.' "$qa_home/install.log"
@@ -87,7 +92,12 @@ jobs:
           cat install.sh | env HOME="$latest_home" TMPDIR="$latest_home" XDG_CONFIG_HOME="$latest_home/.config" XDG_DATA_HOME="$latest_home/.local/share" bash | tee "$latest_home/install.log"
           grep -Fx 'Default browser URL once configured and started: http://127.0.0.1:8081/console' "$latest_home/install.log"
           grep -F 'No service was started.' "$latest_home/install.log"
-          if grep -Fq '       soulsteads-agent-gateway app --help' <<< "$("$latest_home/.soulsteads/bin/soulsteads-agent-gateway" --help)"; then
+          help=$("$latest_home/.soulsteads/bin/soulsteads-agent-gateway" --help)
+          if [[ $help == *'Desktop mode: integrated'* ]]; then
+            grep -Fx "Native desktop command: $(printf '%q app' "$latest_home/.soulsteads/bin/soulsteads-agent-gateway")" "$latest_home/install.log"
+          elif [[ $help == *'Desktop mode: headless'* ]]; then
+            grep -Fx 'Native desktop is not included in this headless build; use the browser.' "$latest_home/install.log"
+          elif grep -Fq '       soulsteads-agent-gateway app --help' <<< "$help"; then
             grep -Fx "Desktop command (separately installed Linux desktop app required): $(printf '%q app' "$latest_home/.soulsteads/bin/soulsteads-agent-gateway")" "$latest_home/install.log"
           else
             grep -Fx 'Desktop command is not available in this installed build; use the browser.' "$latest_home/install.log"

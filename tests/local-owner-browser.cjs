@@ -85,7 +85,7 @@ function verifyAppDispatch(origin) {
   mkdirSync(join(config,'soulsteads/desktop'), {recursive:true,mode:0o700});
   writeFileSync(join(config,'soulsteads/desktop/gateway.port'),'invalid legacy preference\n',{mode:0o600});
   writeFileSync(join(bin,'soulsteads-gateway-desktop'),
-    '#!/bin/sh\nprintf "%s\\n" "$@"\n', {mode:0o700});
+    '#!/bin/sh\nexit 93\n', {mode:0o700});
 
   const launch = (...args) => {
     const launched = spawnSync(gateway, ['app', ...args], {
@@ -95,13 +95,24 @@ function verifyAppDispatch(origin) {
     assert.equal(launched.status,0,launched.stderr);
     return launched.stdout.trim().split('\n');
   };
-  const launchSetup = ['--port',port,'--open-setup',path];
+  const guidance = (p, pending = false) => [
+    'Native desktop is not included in this headless build.',
+    `Browser URL when Gateway console is running: http://127.0.0.1:${p}/console`,
+    ...(pending ? [`Private setup launcher: ${path}`] : []),
+  ];
+  const launchSetup = guidance(port, true);
   assert.deepEqual(launch(),launchSetup);
   assert.deepEqual(launch('--open-setup',path),launchSetup);
-  assert.deepEqual(launch('--port',different),['--port',different]);
+  assert.deepEqual(launch('--port',different),guidance(different));
   writeFileSync(preference,different+'\n',{mode:0o600});
-  assert.deepEqual(launch(),['--port',different]);
+  assert.deepEqual(launch(),guidance(different));
   assert.deepEqual(launch('--port',port),launchSetup);
+  const mismatch = spawnSync(gateway, ['app', '--port', different, '--open-setup', path], {
+    timeout: 5000, encoding: 'utf8',
+    env: {HOME:directory, DISPLAY:':99', XDG_CONFIG_HOME:config, GATEWAY_LOCAL_REGISTRATION_DIR:directory},
+  });
+  assert.notEqual(mismatch.status,0);
+  assert.equal(mismatch.stdout,'');
   rmSync(preference);
   console.log('Gateway app passed pending setup, explicit port and desktop preference selection.');
 }
