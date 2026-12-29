@@ -1,0 +1,6 @@
+Registry archive: https://static.crates.io/crates/objc2-core-foundation/objc2-core-foundation-0.3.2.crate
+Archive SHA-256: 2a180dd8642fa45cdb7dd721cd4c11b1cadd4929ce112ebd8b9f5803cc79d536
+Cargo VCS revision: 7b1abfd750a2cacaea71d6a56ecfb83cb7de560b
+Cargo VCS path: framework-crates/objc2-core-foundation
+Upstream LICENSE.md: https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md
+LICENSE.md SHA-256: 7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54

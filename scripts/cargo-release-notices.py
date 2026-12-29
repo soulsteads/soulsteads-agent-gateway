@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Collect notices from the locked, target-filtered Cargo dependency graph."""
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import re
 import shutil
 import subprocess
 import runpy
+import tomllib
 
 notice_name = re.compile(r"^(LICEN[CS]E|COPYING|NOTICE|COPYRIGHT)([._-]|$)|-LICENSE$", re.I)
 safe_package = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.+-]*")
@@ -16,6 +18,56 @@ safe_package = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.+-]*")
 linked_dependencies = runpy.run_path(str(
     Path(__file__).resolve().parents[1] / "vendor/soulsteads-platform/platform_cargo_deps.py"
 ))["linked_dependencies"]
+
+# These two macOS-selected registry archives omit standalone license text.
+# Preserve the exact upstream revision and its full Apple SDK caveat; never
+# treat a declared SPDX string or provenance marker as a release notice.
+_OBJC2_PINS = {
+    "objc2-core-foundation-0.3.2": "2a180dd8642fa45cdb7dd721cd4c11b1cadd4929ce112ebd8b9f5803cc79d536",
+    "objc2-system-configuration-0.3.2": "7216bd11cbda54ccabcab84d523dc93b858ec75ecfb3a7d89513fa22464da396",
+}
+_OBJC2_REVISION = "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b"
+_OBJC2_NOTICE_SHA256 = "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54"
+_REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
+
+
+def objc2_origin(crate, name):
+    return (
+        f"Registry archive: https://static.crates.io/crates/{crate}/{name}.crate\n"
+        f"Archive SHA-256: {_OBJC2_PINS[name]}\n"
+        f"Cargo VCS revision: {_OBJC2_REVISION}\n"
+        f"Cargo VCS path: framework-crates/{crate}\n"
+        f"Upstream LICENSE.md: https://github.com/madsmtm/objc2/blob/{_OBJC2_REVISION}/LICENSE.md\n"
+        f"LICENSE.md SHA-256: {_OBJC2_NOTICE_SHA256}\n"
+    ).encode("utf-8")
+
+
+def validate_objc2_notice(metadata, package, name, source, more):
+    """Require the complete, exact pinned upstream notice and provenance."""
+    crate = package["name"]
+    lock = tomllib.loads((Path(metadata["workspace_root"]) / "Cargo.lock").read_text())
+    matches = [entry for entry in lock["package"]
+               if entry["name"] == crate and entry["version"] == package["version"]]
+    if (package["source"] != _REGISTRY or package["license"] != "Zlib OR Apache-2.0 OR MIT"
+            or package["repository"] != "https://github.com/madsmtm/objc2"
+            or len(matches) != 1 or matches[0].get("source") != _REGISTRY
+            or matches[0].get("checksum") != _OBJC2_PINS[name]):
+        raise ValueError(f"Unexpected locked upstream package: {name}")
+    vcs = source / ".cargo_vcs_info.json"
+    expected_vcs = {"git": {"sha1": _OBJC2_REVISION},
+                    "path_in_vcs": f"framework-crates/{crate}"}
+    if (vcs.is_symlink() or not vcs.is_file()
+            or json.loads(vcs.read_text()) != expected_vcs):
+        raise ValueError(f"Unexpected upstream VCS provenance: {name}")
+    origin, notice = more / "ORIGIN.txt", more / "LICENSE.md"
+    if (more.is_symlink() or not more.is_dir()
+            or origin.is_symlink() or not origin.is_file()
+            or origin.read_bytes() != objc2_origin(crate, name)):
+        raise ValueError(f"Missing or incorrect pinned upstream provenance: {name}")
+    if (notice.is_symlink() or not notice.is_file()
+            or hashlib.sha256(notice.read_bytes()).hexdigest() != _OBJC2_NOTICE_SHA256):
+        raise ValueError(f"Missing or altered pinned upstream license: {name}")
+
 
 def collect(metadata, target, supplemental, output):
     included = linked_dependencies(metadata)
@@ -41,6 +93,8 @@ def collect(metadata, target, supplemental, output):
                 raise ValueError(f"Invalid declared license file: {name}")
             files[declared.relative_to(source).as_posix()] = declared
         more = supplemental / name
+        if name in _OBJC2_PINS:
+            validate_objc2_notice(metadata, package, name, source, more)
         if more.is_dir():
             if more.is_symlink() or not (more / "ORIGIN.txt").is_file():
                 raise ValueError(f"Missing supplemental provenance: {name}")
