@@ -28,31 +28,24 @@ The [policy reference](gateway-reference.md#run-locally) shows the format.
 
 Use the binary from either Bash or Homebrew. Run these commands in a logged-in session on the machine where you installed Gateway.
 
-**Linux (systemd user session)**
+**Linux (systemd user session) or macOS (LaunchAgent, Python 3)**
 
 ```bash
 export PATH="$HOME/.soulsteads/bin:$PATH"
-curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-gateway/main/scripts/install-service.sh -o gateway-service.sh &&
-  bash gateway-service.sh --user install "$(command -v soulsteads-agent-gateway)"
+soulsteads-agent-gateway service install --start
 ```
 
-**macOS (LaunchAgent)**
+This command uses the installer included in Gateway v0.3.1, not a separately fetched script. On a fresh local installation it opens the private owner-setup page in your browser when a graphical session is available. This explicitly starts the user service; on Linux it also enables the service at login.
 
-```bash
-export PATH="$HOME/.soulsteads/bin:$PATH"
-curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-gateway/main/scripts/install-launch-agent.py -o gateway-service.py &&
-  python3 gateway-service.py "$(command -v soulsteads-agent-gateway)" &&
-  launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/org.soulsteads.agent-gateway.plist"
-```
-
-The new defaults apply to fresh installs; no legacy files are migrated. Both use your existing policy and publish a loopback-only console. If port 8080 or 8081 is already in use, check whether a Gateway is already running. Don't stop a different service to free a port. If you want to run Gateway without registering a service, see the [foreground command](#run-in-the-foreground).
+The new defaults apply to fresh installs; no legacy files are migrated. The service uses your existing policy and publishes a loopback-only console. If port 8080 or 8081 is already in use, check whether a Gateway is already running. Don't stop a different service to free a port. If you want to run Gateway without registering a service, see the [foreground command](#run-in-the-foreground).
 
 ## Make it yours
 
-1. Open [your local Gateway console](http://127.0.0.1:8081/console). On first start, open the **bootstrap key file** privately and paste its contents into **One-time enrollment code**:
-   - Linux and macOS: `~/.soulsteads/gateway/bootstrap-key`.
-2. Choose a username and password and select **Create account**. Later sign-ins use that username and password, not the bootstrap key.
+1. In the browser opened by setup, choose a username and password and select **Create account**. When the protected local setup page opens, no enrollment code is required.
+2. If no browser opens, open the private `~/.soulsteads/gateway/open-setup.html` file on the Gateway computer. It expires after 15 minutes. For an already enrolled owner, sign in at [the local Gateway console](http://127.0.0.1:8081/console) with your existing username and password.
 3. In the Dashboard, select your agent and verify you see only the operations you assigned. Then [issue a workload key](operator-console.md) for that agent when you're ready to connect it.
+
+For a remote or headless installation, or if the local setup launcher expires, the private one-time enrollment code remains available. To require manual enrollment from the start, use `soulsteads-agent-gateway service install --start --require-setup-code`. Read the code privately from `~/.soulsteads/gateway/bootstrap-key`; never send it to another person or publish it.
 
 No sample operations, provider credentials, or agent keys are installed by default. The console only listens on this machine; see [deployment options](containers.md) for remote or isolated workloads.
 
