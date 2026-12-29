@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.1
+
+Changes since [`v0.3.0`](https://github.com/soulsteads/soulsteads-agent-gateway/releases/tag/v0.3.0).
+
+- Fix macOS package generation by including the locked upstream framework-crate notices with exact registry, revision and archive provenance. Preserve the full original license caveat and strict validation; Linux notice collection is unchanged.
+- Allow explicit numeric-tag prerelease installation of a checksum-verified available platform archive. The default installer still selects the latest stable release; no unverified fallback or automatic service startup.
+- Refresh Linux compatibility and first-run guidance and verified shared source projections.
+
+This is a packaging and installer correction, not a change to workload authorization, external-action approval or provider access. Existing v0.3.0 prerelease downloads remain unchanged.
+
 ## 0.3.0
 
 Changes since [`v0.2.0`](https://github.com/soulsteads/soulsteads-agent-gateway/releases/tag/v0.2.0).
