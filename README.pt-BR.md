@@ -4,7 +4,7 @@
 
 Tradução para português do Brasil. O README em inglês é a referência canônica; a interface e os guias vinculados podem estar disponíveis apenas em inglês.
 
-<!-- English source: README.md at 55c682bebf94f1a68c326278af118e11cf6c89fa (blob c81d8928b49e8a9e4016c2d311e9c4695648ef20). -->
+<!-- English source: README.md at 55c682bebf94 (blob c81d8928b49e). -->
 
 ![Agent Gateway — decida o que pode passar.](assets/masthead.svg)
 

@@ -4,7 +4,7 @@
 
 Перевод на русский язык. Англоязычный README является основным источником; интерфейс и связанные руководства могут быть доступны только на английском.
 
-<!-- English source: README.md at 55c682bebf94f1a68c326278af118e11cf6c89fa (blob c81d8928b49e8a9e4016c2d311e9c4695648ef20). -->
+<!-- English source: README.md at 55c682bebf94 (blob c81d8928b49e). -->
 
 ![Agent Gateway — решайте, какие действия разрешены.](assets/masthead.svg)
 

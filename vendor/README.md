@@ -1,7 +1,7 @@
 # Pinned Platform source and generated components
 
-[Platform source commit](https://github.com/soulsteads/soulsteads-platform/tree/b5716aabd2b0a35a3668f3834d434c9fb81a23c8)
-(`b5716aabd2b0a35a3668f3834d434c9fb81a23c8`).
+[Platform source commit](https://github.com/soulsteads/soulsteads-platform/tree/b5716aabd2b0)
+(`b5716aabd2b0`).
 
 The fixed public gitlink is the reviewed source for the following generated
 components. Only the ordinary generated files are consumed by product

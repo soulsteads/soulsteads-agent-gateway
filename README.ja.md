@@ -4,7 +4,7 @@
 
 日本語訳です。英語版 README が正式な参照元です。画面表示やリンク先のガイドは英語のみの場合があります。
 
-<!-- English source: README.md at 55c682bebf94f1a68c326278af118e11cf6c89fa (blob c81d8928b49e8a9e4016c2d311e9c4695648ef20). -->
+<!-- English source: README.md at 55c682bebf94 (blob c81d8928b49e). -->
 
 ![Agent Gateway — 通過を許可する操作を決める。](assets/masthead.svg)
 
