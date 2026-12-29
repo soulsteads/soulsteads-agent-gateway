@@ -2,14 +2,13 @@
 
 [Back to all guides](guide.md)
 
-**Goal:** start one private Gateway and give one agent just the operation you want it to use. The installer defaults to the latest stable GitHub release. This walkthrough uses v0.3.1, including its first-owner setup. See [qualification results](qualification.md) for the separate limits of managed deployments and source previews.
+Install Gateway and give an agent permission to perform one operation.
+Run the [standard installer](../README.md#install-gateway) as your normal user,
+then save a policy and start the console. These steps work with v0.3.1.
 
-1. [Define one operation](#define-what-your-agent-may-do).
-2. [Start the private service](#start-your-user-service), or use the [foreground alternative](#run-in-the-foreground).
-3. [Enroll the owner and check the agent's scope](#make-it-yours).
-[Install the released Gateway](../README.md#install-gateway) with Bash, Homebrew, or a [native package](native-releases.md). Then add your policy and register Gateway under your own account. No checkout or `sudo` is needed for a released binary. To select the version in this guide or build official main locally, use the same Bash entry point ending in `| bash -s -- --version v0.3.1` or `| bash -s -- --source`. Source builds require Git, Python 3 for source verification, the supported Rust toolchain and native build prerequisites.
-
-To try a published prerelease, use its exact tag with `--version`. If builds for other platforms are still pending, the installer needs `jq` to verify GitHub release metadata and install only the available, verified archive for your host. The default remains the latest stable release.
+- [Define an operation](#define-what-your-agent-may-do).
+- [Start the user service](#start-your-user-service) or [run in a terminal](#run-in-the-foreground).
+- [Create your account](#make-it-yours).
 
 ## Define what your agent may do
 
@@ -26,35 +25,27 @@ The [policy reference](gateway-reference.md#run-locally) shows the format.
 
 ## Start your user service
 
-Use the binary from either Bash or Homebrew. Run these commands in a logged-in session on the machine where you installed Gateway.
-
-**Linux (systemd user session)**
-
-```bash
-export PATH="$HOME/.soulsteads/bin:$PATH"
-curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-gateway/main/scripts/install-service.sh -o gateway-service.sh &&
-  bash gateway-service.sh --user install "$(command -v soulsteads-agent-gateway)"
-```
-
-**macOS (LaunchAgent)**
+On Linux with a systemd user session or on macOS, use the installed CLI
+from your login session. After a Homebrew install, use the command name
+without the directory prefix.
 
 ```bash
-export PATH="$HOME/.soulsteads/bin:$PATH"
-curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-gateway/main/scripts/install-launch-agent.py -o gateway-service.py &&
-  python3 gateway-service.py "$(command -v soulsteads-agent-gateway)" &&
-  launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/org.soulsteads.agent-gateway.plist"
+"$HOME/.soulsteads/bin/soulsteads-agent-gateway" service install --start
 ```
 
-The new defaults apply to fresh installs; no legacy files are migrated. Both use your existing policy and publish a loopback-only console. If port 8080 or 8081 is already in use, check whether a Gateway is already running. Don't stop a different service to free a port. If you want to run Gateway without registering a service, see the [foreground command](#run-in-the-foreground).
+If the default ports 8080 and 8081 are busy, check whether Gateway is already
+running before starting another instance.
 
 ## Make it yours
 
-1. Open [your local Gateway console](http://127.0.0.1:8081/console). On first start, open the **bootstrap key file** privately and paste its contents into **One-time enrollment code**:
-   - Linux and macOS: `~/.soulsteads/gateway/bootstrap-key`.
-2. Choose a username and password and select **Create account**. Later sign-ins use that username and password, not the bootstrap key.
-3. In the Dashboard, select your agent and verify you see only the operations you assigned. Then [issue a workload key](operator-console.md) for that agent when you're ready to connect it.
-
-No sample operations, provider credentials, or agent keys are installed by default. The console only listens on this machine; see [deployment options](containers.md) for remote or isolated workloads.
+1. Create your username and password in the browser window that opens. If it
+   doesn't open, use the private `~/.soulsteads/gateway/open-setup.html` file
+   on the same computer within 15 minutes. Keep it private.
+2. For an existing account, sign in at the [local console](http://127.0.0.1:8081/console).
+   If you chose manual setup or are using the foreground command below, use
+   the bootstrap file only when prompted.
+3. In **Dashboard**, check that the agent has only the operations you assigned.
+   Then [issue a workload key](operator-console.md) when you're ready to connect it.
 
 ## Stop or restart
 
