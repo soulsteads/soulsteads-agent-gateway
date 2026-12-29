@@ -15,9 +15,16 @@ Agent Gateway is a self-hosted way to control the outside service actions your a
 
 ## Gateway in action
 
-See which operations a workload can run and where a human must approve. This desktop view shows the release agent’s policy in a demo gateway, including a production promotion that needs two operators. [Learn to read the dashboard](docs/operator-console.md#read-the-policy-dashboard).
+In this synthetic demo, the release agent’s build-status check is allowed automatically. Expanding the production promotion rule shows that it needs two distinct operators. The demo inspects policy without running either operation. [Learn to read the dashboard](docs/operator-console.md#read-the-policy-dashboard).
+
+![Gateway’s Rule explorer shows automatic access for the build-status rule and a two-operator approval requirement for the production promotion rule.](assets/gateway-policy-dashboard.gif)
+
+<details>
+<summary>View the static dashboard screenshot</summary>
 
 ![Gateway’s desktop policy dashboard for a demo release agent, showing allowed, approval-required, and denied operations.](assets/gateway-policy-dashboard.jpg)
+
+</details>
 
 ## What you can do
 
