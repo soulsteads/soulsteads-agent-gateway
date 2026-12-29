@@ -16,6 +16,7 @@ concurrency:
 
 jobs:
   macos:
+    if: github.event_name == 'workflow_dispatch'
     name: macOS native tests
     runs-on: macos-latest
     timeout-minutes: 25

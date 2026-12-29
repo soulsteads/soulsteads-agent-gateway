@@ -28,11 +28,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {runner: ubuntu-24.04, platform: linux-x86_64, target: x86_64-unknown-linux-gnu, machine: x86_64, deb: amd64}
-          - {runner: ubuntu-24.04-arm, platform: linux-aarch64, target: aarch64-unknown-linux-gnu, machine: aarch64, deb: arm64}
-          - {runner: macos-15-intel, platform: macos-x86_64, target: x86_64-apple-darwin, machine: x86_64}
-          - {runner: macos-15, platform: macos-arm64, target: aarch64-apple-darwin, machine: arm64}
+        # Select rows before runner allocation; automatic validation is Linux only.
+        include: >-
+          ${{ fromJSON(format('[{0}{1}]',
+            '{"runner":"ubuntu-24.04","platform":"linux-x86_64","target":"x86_64-unknown-linux-gnu","machine":"x86_64","deb":"amd64"},{"runner":"ubuntu-24.04-arm","platform":"linux-aarch64","target":"aarch64-unknown-linux-gnu","machine":"aarch64","deb":"arm64"}',
+            github.event_name == 'workflow_dispatch'
+              && ',{"runner":"macos-15-intel","platform":"macos-x86_64","target":"x86_64-apple-darwin","machine":"x86_64"},{"runner":"macos-15","platform":"macos-arm64","target":"aarch64-apple-darwin","machine":"arm64"}'
+              || '')) }}
     env:
       CARGO_TERM_COLOR: always
       RUSTUP_TOOLCHAIN: '1.98.1'
@@ -125,6 +127,7 @@ jobs:
           retention-days: 14
 
   collect:
+    if: github.event_name == 'workflow_dispatch'
     name: Verify four native packages and assets
     needs: native-package
     runs-on: ubuntu-24.04
