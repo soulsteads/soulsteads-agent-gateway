@@ -74,9 +74,11 @@ jq '{revision,tree,run_id,run_attempt,event,ref,eligible_for_staging}' provenanc
 
 Check all six packages, the source tree, commit, and run identity against the
 qualification record. The aggregate must report `workflow_dispatch`,
-`refs/heads/main`, and `eligible_for_staging: true`. Pull-request artifacts
-verify the same package matrix on the merge preview and are for review.
-If a matrix attempt fails, rerun all jobs so each input comes from the same attempt.
+`refs/heads/main`, and `eligible_for_staging: true`. Routine PRs run the
+preflight. To qualify all four native platforms and collect the six packages,
+dispatch the native package workflow on the exact tested main revision.
+If a matrix attempt fails, rerun all jobs so each input comes from the same
+attempt.
 
 Hand off the verified aggregate and exact main commit to the release operator
 for the separate GitHub draft, asset readback, and publication steps. The
