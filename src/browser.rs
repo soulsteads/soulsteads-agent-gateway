@@ -1,4 +1,5 @@
 mod personal;
+mod worker_binding;
 use crate::agent_tls::Identity;
 use base64::Engine;
 use personal::{Personal, Target};
@@ -31,6 +32,7 @@ const MAX_INPUT: usize = 4 * 1024;
 // and the envelope also carries an operation and an element reference.
 const MAX_WORKER_REQUEST: usize = 25 * 1024;
 const BROWSER_TTL: Duration = Duration::from_secs(15 * 60);
+const WORKER_INSTANCE_HEADER: &str = "x-soulsteads-worker-instance";
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -51,6 +53,8 @@ struct Workload {
     personal: Option<Personal>,
     #[serde(skip)]
     scope: Option<String>,
+    #[serde(skip)]
+    personal_instance: Option<String>,
 }
 
 impl Workload {
@@ -204,20 +208,17 @@ impl BrowserService {
         if body.len() > limit {
             return Err(denied());
         }
-        let client = reqwest_unix::Client::builder()
-            .unix_socket(workload.worker_socket.clone().ok_or_else(denied)?)
-            .no_proxy()
-            .redirect(reqwest_unix::redirect::Policy::none())
-            .timeout(Duration::from_secs(5))
-            .build()
-            .map_err(|_| denied())?;
-        let response = client
+        let client = worker_client(workload).map_err(|_| denied())?;
+        let mut control = client
             .post("http://localhost/v1/control")
-            .header(reqwest_unix::header::CONTENT_TYPE, "application/json")
-            .body(body)
-            .send()
-            .await
-            .map_err(|_| denied())?;
+            .header(reqwest_unix::header::CONTENT_TYPE, "application/json");
+        if workload.personal.is_some() {
+            control = control.header(
+                WORKER_INSTANCE_HEADER,
+                workload.personal_instance.as_deref().ok_or_else(denied)?,
+            );
+        }
+        let response = control.body(body).send().await.map_err(|_| denied())?;
         if !response.status().is_success() {
             return Err(denied());
         }
@@ -343,12 +344,60 @@ impl BrowserService {
     }
 }
 
+fn worker_client(workload: &Workload) -> Result<reqwest_unix::Client, &'static str> {
+    reqwest_unix::Client::builder()
+        .unix_socket(
+            workload
+                .worker_socket
+                .clone()
+                .ok_or("missing browser worker")?,
+        )
+        .no_proxy()
+        .redirect(reqwest_unix::redirect::Policy::none())
+        .timeout(Duration::from_secs(5))
+        .build()
+        .map_err(|_| "browser worker unavailable")
+}
+
 impl BrowserConfig {
     pub(crate) fn site_for(&self, workload: &str) -> Option<&str> {
         self.workloads
             .get(workload)
             .map(|slot| slot.scope.as_deref().unwrap_or(&slot.site_id))
     }
+    // Complete trusted-local binding before the listener exposes browser access.
+    // A marker detects shared/replaced workers, not a hostile worker or OS isolation.
+    pub(crate) async fn bind_personal_workers(&mut self) -> Result<(), &'static str> {
+        let mut observed = std::collections::HashSet::new();
+        for workload in self.workloads.values_mut().filter(|w| w.personal.is_some()) {
+            if workload.personal_instance.is_some() {
+                return Err("personal worker binding cannot be replaced");
+            }
+            let response = worker_client(workload)?
+                .head("http://localhost/v1/identity")
+                .send()
+                .await
+                .map_err(
+                    |_| "personal worker unavailable; restart after checking private worker",
+                )?;
+            if response.status() != reqwest_unix::StatusCode::NO_CONTENT {
+                return Err("personal worker identity unavailable");
+            }
+            let all_headers = response.headers().get_all(WORKER_INSTANCE_HEADER);
+            let mut headers = all_headers.iter();
+            let instance = headers
+                .next()
+                .and_then(|value| value.to_str().ok())
+                .ok_or("personal worker identity unavailable")?;
+            if headers.next().is_some() {
+                return Err("ambiguous personal worker identity");
+            }
+            worker_binding::admit_worker_instance(&mut observed, instance)?;
+            workload.personal_instance = Some(instance.to_owned());
+        }
+        Ok(())
+    }
+
     pub(crate) fn validate(&mut self, app: &crate::App) -> Result<Value, &'static str> {
         let mut policies = json!({});
         for (workload, slot) in &mut self.workloads {
@@ -873,6 +922,72 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[tokio::test]
+    async fn personal_startup_admission_checks_actual_local_worker_identity() {
+        async fn identity_fixture(
+            path: &Path,
+            marker: &'static str,
+        ) -> tokio::task::JoinHandle<()> {
+            let listener = tokio::net::UnixListener::bind(path).expect("private fixture socket");
+            let app = Router::new().route(
+                "/v1/identity",
+                axum::routing::head(move || async move {
+                    (
+                        axum::http::StatusCode::NO_CONTENT,
+                        [(WORKER_INSTANCE_HEADER, marker)],
+                    )
+                }),
+            );
+            tokio::spawn(async move { axum::serve(listener, app).await.unwrap() })
+        }
+        fn config(first: &Path, second: &Path) -> BrowserConfig {
+            serde_json::from_value(json!({"workloads":{
+                "fixture-a":{"site_id":"fixture-a","worker_socket":first,
+                    "personal":{"pages":{"guide":"https://example.test/guide"}}},
+                "fixture-b":{"site_id":"fixture-b","worker_socket":second,
+                    "personal":{"pages":{"guide":"https://example.test/guide"}}}
+            }}))
+            .unwrap()
+        }
+        const FIRST: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        const SECOND: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let root = tempfile::tempdir().unwrap();
+        let first = root.path().join("first");
+        let second = root.path().join("second");
+        let duplicate = root.path().join("duplicate");
+        let malformed = root.path().join("malformed");
+        let absent = root.path().join("absent");
+        let tasks = [
+            identity_fixture(&first, FIRST).await,
+            identity_fixture(&second, SECOND).await,
+            identity_fixture(&duplicate, FIRST).await,
+            identity_fixture(&malformed, "invalid").await,
+        ];
+        let mut valid = config(&first, &second);
+        assert!(valid.bind_personal_workers().await.is_ok());
+        assert_eq!(
+            valid.workloads["fixture-a"].personal_instance.as_deref(),
+            Some(FIRST)
+        );
+        assert_eq!(
+            valid.workloads["fixture-b"].personal_instance.as_deref(),
+            Some(SECOND)
+        );
+        assert!(valid.bind_personal_workers().await.is_err());
+        for invalid in [&duplicate, &malformed, &absent] {
+            assert!(
+                config(&first, invalid)
+                    .bind_personal_workers()
+                    .await
+                    .is_err()
+            );
+        }
+        for task in tasks {
+            task.abort();
+            let _ = task.await;
+        }
+    }
+
+    #[tokio::test]
     async fn busy_browser_slot_fails_fast_without_queueing() {
         let config = serde_json::from_value(json!({"workloads":{
             "alice":{"site_id":"fixture","worker_socket":"/run/a"},
@@ -992,6 +1107,7 @@ mod tests {
                     inspect_only: false,
                     personal: None,
                     scope: None,
+                    personal_instance: None,
                 },
                 WorkerRequest::Click {
                     reference: "submit-1".into(),

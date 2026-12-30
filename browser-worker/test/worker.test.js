@@ -51,9 +51,9 @@ after(async () => {
   if (scratch) rmSync(scratch, { recursive: true, force: true });
 });
 
-function call(body, path = socketPath) {
+function call(body, path = socketPath, instance = null) {
   return new Promise((resolve, reject) => {
-    const req = request({ socketPath: path, method: 'POST', path: '/v1/control', headers: { 'content-type': 'application/json' } }, res => {
+    const req = request({ socketPath: path, method: 'POST', path: '/v1/control', headers: { 'content-type': 'application/json', ...(instance ? {'x-soulsteads-worker-instance':instance} : {}) } }, res => {
       let data = ''; res.setEncoding('utf8'); res.on('data', x => data += x); res.on('end', () => {
         let parsed; try { parsed = JSON.parse(data); } catch { return reject(new Error(`invalid JSON status ${res.statusCode}`)); }
         if (res.statusCode < 200 || res.statusCode >= 300) return reject(Object.assign(new Error(parsed.error || 'request failed'), { status: res.statusCode }));
@@ -61,6 +61,19 @@ function call(body, path = socketPath) {
       });
     });
     req.on('error', reject); req.end(JSON.stringify(body));
+  });
+}
+
+function identity(path) {
+  return new Promise((resolve, reject) => {
+    const req = request({socketPath:path, method:'HEAD', path:'/v1/identity'}, res => {
+      res.resume();
+      res.on('end', () => res.statusCode === 204
+        ? resolve(res.headers['x-soulsteads-worker-instance'])
+        : reject(new Error('worker identity unavailable')));
+    });
+    req.on('error', reject);
+    req.end();
   });
 }
 
@@ -167,11 +180,14 @@ test('personal browsers render offline and return links to Gateway without conta
       BROWSER_WORKER_SOCKET: path, BROWSER_PERSONAL: '1', BROWSER_START_URL: '',
       BROWSER_CHROMIUM_PATH: process.env.BROWSER_CHROMIUM_PATH || '/usr/sbin/chromium' }
   });
-  const send = body => call(body, path);
+  let instance;
+  const send = body => call(body, path, instance);
   try {
     for (let i = 0; i < 100 && !await lstat(path).catch(() => null); i++) {
       await new Promise(resolve => setTimeout(resolve, 50));
     }
+    instance = await identity(path);
+    assert.match(instance, /^[a-f0-9]{64}$/);
     const hits = destinationHits;
     await assert.rejects(send({ op: 'open' }), e => e.status === 400);
     await send({ op: 'open_personal' });

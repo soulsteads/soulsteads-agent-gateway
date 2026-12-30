@@ -191,23 +191,37 @@ async fn signed_in_mcp(
     let mut worker = None;
     let slot = if personal {
         let socket = tokio::net::UnixListener::bind(&worker_socket).unwrap();
-        let control = Router::new().route(
-            "/v1/control",
-            post(|Json(request): Json<Value>| async move {
-                match request["op"].as_str().unwrap() {
-                    "open_personal" => Json(json!({"text":"","refs":[]})),
-                    "render" => {
-                        assert!(!request["base"].as_str().unwrap().contains('?'));
-                        Json(json!({"text":request["html"],"refs":[]}))
-                    }
-                    "click" if request["ref"] == "article" => {
-                        Json(json!({"link":format!("https://{HOST}/articles/intro#section")}))
-                    }
-                    "click" => Json(json!({"link":format!("https://{HOST}/unlisted")})),
-                    _ => panic!("unexpected worker request"),
-                }
-            }),
-        );
+        const INSTANCE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let control = Router::new()
+            .route(
+                "/v1/identity",
+                axum::routing::head(|| async {
+                    (
+                        StatusCode::NO_CONTENT,
+                        [("x-soulsteads-worker-instance", INSTANCE)],
+                    )
+                }),
+            )
+            .route(
+                "/v1/control",
+                post(
+                    |headers: axum::http::HeaderMap, Json(request): Json<Value>| async move {
+                        assert_eq!(headers["x-soulsteads-worker-instance"], INSTANCE);
+                        match request["op"].as_str().unwrap() {
+                            "open_personal" => Json(json!({"text":"","refs":[]})),
+                            "render" => {
+                                assert!(!request["base"].as_str().unwrap().contains('?'));
+                                Json(json!({"text":request["html"],"refs":[]}))
+                            }
+                            "click" if request["ref"] == "article" => Json(
+                                json!({"link":format!("https://{HOST}/articles/intro#section")}),
+                            ),
+                            "click" => Json(json!({"link":format!("https://{HOST}/unlisted")})),
+                            _ => panic!("unexpected worker request"),
+                        }
+                    },
+                ),
+            );
         worker = Some(tokio::spawn(async move {
             axum::serve(socket, control).await.unwrap()
         }));

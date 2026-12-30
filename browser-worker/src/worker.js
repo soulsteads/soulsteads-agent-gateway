@@ -12,6 +12,11 @@ const MAX_TEXT = 8 * 1024;
 const MAX_REFS = 80;
 const uid = process.getuid?.();
 
+// An exact, single header is required for trusted local personal workers.
+export function matchesWorkerInstance(expected, observed) {
+  return Array.isArray(observed) && observed.length === 1 && observed[0] === expected;
+}
+
 export function validateStartUrl(value) {
   let url;
   try { url = new URL(value); } catch { throw new Error('invalid fixed start URL'); }
@@ -200,9 +205,20 @@ export async function createWorker({ socketPath = process.env.BROWSER_WORKER_SOC
     return snapshot();
   };
 
+  // Non-secret process instance marker; only for the trusted private socket.
+  const instance = personal ? randomBytes(32).toString('hex') : null;
+  const instanceHeader = 'x-soulsteads-worker-instance';
   const server = createServer((req, res) => {
+    if (personal && req.method === 'HEAD' && req.url === '/v1/identity') {
+      res.writeHead(204, { [instanceHeader]: instance, 'cache-control': 'no-store' }).end();
+      return;
+    }
     if (req.method !== 'POST' || req.url !== '/v1/control' || (req.headers['content-type'] || '').split(';')[0].trim().toLowerCase() !== 'application/json') {
       res.writeHead(404, { 'content-type': 'application/json' }).end('{"error":"request rejected"}'); return;
+    }
+    if (personal && (!matchesWorkerInstance(instance, req.headersDistinct[instanceHeader]))) {
+      res.writeHead(409, { 'content-type': 'application/json' }).end('{"error":"action rejected"}');
+      return;
     }
     let bytes = 0, chunks = [];
     req.on('data', chunk => { bytes += chunk.length; if (bytes > maxBody) { res.writeHead(413, { 'content-type': 'application/json' }).end('{"error":"request too large"}'); req.destroy(); } else chunks.push(chunk); });

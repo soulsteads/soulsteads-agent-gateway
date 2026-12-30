@@ -419,6 +419,10 @@ pub(crate) async fn serve(
         let policies = config
             .validate(&app)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+        config
+            .bind_personal_workers()
+            .await
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
         app.browser_policies
             .set(policies)
             .map_err(|_| io::Error::other("browser already configured"))?;

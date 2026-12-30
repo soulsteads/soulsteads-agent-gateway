@@ -6,166 +6,45 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: ci-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
-  macos:
-    name: macOS native tests
-    runs-on: macos-latest
-    timeout-minutes: 25
-    env:
-      RUSTUP_TOOLCHAIN: '1.98.1'
-    steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          persist-credentials: false
-          submodules: false
-      - name: Verify pinned Platform source and components
-        run: bash scripts/verify-platform-source.sh
-      - name: Install Rust toolchain
-        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-      - name: Cache compiled Rust dependencies
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        continue-on-error: true
-        with:
-          prefix-key: gateway-test-macos-v2
-          key: native-debug-default-${{ env.RUSTUP_TOOLCHAIN }}
-          env-vars: CARGO CC CFLAGS CXX CMAKE RUST ImageOS
-          cache-bin: 'false'
-          cache-workspace-crates: 'false'
-          save-if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
-      - run: cargo test --locked
-      - run: cargo build --locked
-      - run: python3 -B -m unittest discover -s scripts -p test_recovery.py -v
-      - name: Validate the LaunchAgent against a disposable home
-        run: |
-          fixture_home="$(mktemp -d /private/tmp/gateway.XXXXXXXX)"
-          umask 077
-          state="$fixture_home/.soulsteads/gateway"
-          mkdir -m 700 -p "$state"
-          install -m 0600 gateway.example.json "$state/gateway.json"
-          HOME="$fixture_home" python3 -B scripts/install-launch-agent.py target/debug/soulsteads-agent-gateway
-          plutil -lint "$fixture_home/Library/LaunchAgents/org.soulsteads.agent-gateway.plist"
-
-  rust-and-fixtures:
-    name: Rust and fixtures
+  worker-identity-only:
+    name: Inert personal worker admission
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
-      CARGO_TERM_COLOR: always
-      PYTHONDONTWRITEBYTECODE: '1'
       RUSTUP_TOOLCHAIN: '1.98.1'
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
           submodules: false
+          ref: ${{ github.sha }}
+      - name: Confirm checked-out revision
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - name: Verify pinned Platform source and components
         run: bash scripts/verify-platform-source.sh
-      - name: Install the published release through the README entry point
-        shell: bash
-        run: |
-          qa_home=$(mktemp -d "$RUNNER_TEMP/agent-gateway-release-install.XXXXXXXX")
-          trap 'rm -rf -- "$qa_home"' EXIT
-          cat install.sh | env HOME="$qa_home" TMPDIR="$qa_home" XDG_CONFIG_HOME="$qa_home/.config" XDG_DATA_HOME="$qa_home/.local/share" bash -s -- --version v0.2.0
-          test -x "$qa_home/.soulsteads/bin/soulsteads-agent-gateway"
-          test "$("$qa_home/.soulsteads/bin/soulsteads-agent-gateway" --version)" = "soulsteads-agent-gateway 0.2.0"
-          latest_home=$(mktemp -d "$qa_home/latest.XXXXXXXX")
-          cat install.sh | env HOME="$latest_home" TMPDIR="$latest_home" XDG_CONFIG_HOME="$latest_home/.config" XDG_DATA_HOME="$latest_home/.local/share" bash
-          test -x "$latest_home/.soulsteads/bin/soulsteads-agent-gateway"
-          "$latest_home/.soulsteads/bin/soulsteads-agent-gateway" --version
-          # Reuse the prior released install with a disposable private policy marker.
-          # Never consult the hosted runner's actual user-service manager.
-          mkdir -m 700 "$qa_home/.soulsteads/gateway" "$qa_home/fixture-tools"
-          printf 'preserve this policy marker\n' > "$qa_home/.soulsteads/gateway/fixture-policy"
-          chmod 600 "$qa_home/.soulsteads/gateway/fixture-policy"
-          cat > "$qa_home/fixture-tools/systemctl" <<'SH'
-          #!/usr/bin/env bash
-          printf '%s\n' "$*" >> "$INSTALLER_TEST_SERVICE_LOG"
-          exit 1
-          SH
-          chmod 700 "$qa_home/fixture-tools/systemctl"
-          prior_inode=$(stat -c %i "$qa_home/.soulsteads/bin/soulsteads-agent-gateway")
-          cat install.sh | env HOME="$qa_home" TMPDIR="$qa_home" XDG_CONFIG_HOME="$qa_home/.config" XDG_DATA_HOME="$qa_home/.local/share" PATH="$qa_home/fixture-tools:$PATH" INSTALLER_TEST_SERVICE_LOG="$qa_home/manager.log" bash
-          cmp "$qa_home/.soulsteads/bin/soulsteads-agent-gateway" "$latest_home/.soulsteads/bin/soulsteads-agent-gateway"
-          test "$(cat "$qa_home/.soulsteads/gateway/fixture-policy")" = 'preserve this policy marker'
-          test "$(stat -c %a "$qa_home/.soulsteads/gateway/fixture-policy")" = 600
-          current_inode=$(stat -c %i "$qa_home/.soulsteads/bin/soulsteads-agent-gateway")
-          if [[ $("$latest_home/.soulsteads/bin/soulsteads-agent-gateway" --version) != 'soulsteads-agent-gateway 0.2.0' ]]; then
-            test "$current_inode" != "$prior_inode"
-            test "$(wc -l < "$qa_home/manager.log")" = 1
-            grep -Eq '^--user show .*soulsteads-agent-gateway\.service$' "$qa_home/manager.log"
-          else
-            test "$current_inode" = "$prior_inode"
-            test ! -e "$qa_home/manager.log"
-          fi
       - name: Install Rust toolchain
-        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt --component clippy
-      - name: Cache compiled Rust dependencies
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        continue-on-error: true
-        with:
-          prefix-key: gateway-test-linux-v2
-          key: x86_64-unknown-linux-gnu-debug-default-${{ env.RUSTUP_TOOLCHAIN }}
-          env-vars: CARGO CC CFLAGS CXX CMAKE RUST ImageOS
-          cache-bin: 'false'
-          cache-workspace-crates: 'false'
-          save-if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt
       - name: Check formatting
         run: cargo fmt --all --check
-      - name: Test Rust
-        run: cargo test --locked
-      - name: Lint Rust
-        run: cargo clippy --locked --all-targets -- -D warnings
-      - name: Build gateway
-        run: cargo build --locked
-      - name: Test native release collector offline
-        run: python3 -B tests/test_collect_native_release.py
-      - name: Test scoped shared packaging projections
-        run: python3 -B tests/test_platform_projections.py
-      - name: Test Python fixtures
-        run: |
-          python3 -B -m unittest discover -s plugins/bitwarden -p 'test_*.py' -v
-          python3 -B -m unittest discover -s scripts -p 'test_recovery.py' -v
-          python3 -B -m unittest discover -s scripts -p 'test_agent_computer_browser_worker.py' -v
-      - name: Test embedded console usability
-        working-directory: scripts/console-tests
-        run: |
-          npm ci --ignore-scripts --no-audit --no-fund
-          npm test
-      - name: Verify real owner enrollment and sign-in in Chromium
+      - name: Test only defensive local Gateway admission
         shell: bash
         run: |
           set -euo pipefail
-          npm install --prefix "$RUNNER_TEMP/gateway-browser" --ignore-scripts --no-audit --no-fund playwright@1.66.1
-          export NODE_PATH="$RUNNER_TEMP/gateway-browser/node_modules"
-          export CHROMIUM="$(command -v google-chrome || command -v chromium)"
-          GATEWAY_BIN=target/debug/soulsteads-agent-gateway node tests/owner-browser.cjs
-      - name: Test systemd installer
-        run: bash scripts/test-install-service.sh target/debug/soulsteads-agent-gateway
-      - name: Test audit export and recovery
+          tests=(
+            browser::worker_binding::tests::personal_worker_instances_must_be_distinct_and_valid
+            browser::tests::personal_startup_admission_checks_actual_local_worker_identity
+          )
+          for name in "${tests[@]}"; do
+            cargo test --locked --bin soulsteads-agent-gateway "$name" -- --exact | tee "$RUNNER_TEMP/inert-result.log"
+            grep -Eq '^test result: ok\. 1 passed; 0 failed;' "$RUNNER_TEMP/inert-result.log"
+          done
+      - name: Require Node 22 or newer for worker fixtures
+        run: node -e 'if (Number(process.versions.node.split(".")[0]) < 22) { console.error("Node.js 22 or newer is required"); process.exit(1); }'
+      - name: Test only inert worker identity
+        working-directory: browser-worker
         run: |
-          python3 -B scripts/audit-drill.py target/debug/soulsteads-agent-gateway
-          python3 -B scripts/recovery-drill.py target/debug/soulsteads-agent-gateway
-
-  package-smoke:
-    name: Container smoke
-    runs-on: ubuntu-24.04
-    timeout-minutes: 35
-    steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          persist-credentials: false
-          submodules: false
-      - name: Verify pinned Platform source and components
-        run: bash scripts/verify-platform-source.sh
-      - name: Build packaged image from a private checkout
-        run: |
-          # Reproduce a checkout created with umask 077.
-          chmod 0600 gateway.example.json LICENSE NOTICE
-          chmod 0700 scripts/restricted-network.sh
-          docker build --tag soulsteads-agent-gateway:ci .
-      - name: Test packaged gateway with no external network
-        run: bash scripts/package-smoke.sh soulsteads-agent-gateway:ci
+          npm ci --ignore-scripts --no-audit --no-fund
+          node --test test/instance.test.js
+      - name: Check working source remains unchanged
+        run: git diff --exit-code

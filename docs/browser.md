@@ -22,6 +22,8 @@ Give each agent its own workload identity and private worker. Gateway fetches ap
 
 1. Configure [workload mTLS](operator-console.md#agent-requested-workload-enrollment), a managed operator database and an existing workload such as `researcher`. Deny direct network access to the workload and to Chromium independently. Only the Gateway process needs upstream access.
 2. Start one [personal worker](../browser-worker/README.md#personal-mode) per workload, using a different private Unix socket for each.
+Personal workers must be running before Gateway starts. Gateway rejects missing, ambiguous or shared instance bindings; a restarted worker refuses old associations. Stop and restart Gateway after checking the dedicated private workers. The instance check is an accidental-misconfiguration safeguard for trusted local workers, not proof of separate OS processes, hostile-worker resistance or deployed network isolation. The operator must establish those boundaries independently.
+
 3. Set `GATEWAY_BROWSER_CONFIG` to an operator-owned file on the Gateway host. Replace the illustrative destinations with controlled sites that return UTF-8 HTML without JavaScript or redirects. Restart Gateway after editing the file.
 
 ```json

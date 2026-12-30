@@ -38,6 +38,8 @@ BROWSER_CHROMIUM_PATH='/usr/bin/chromium' \
 npm start
 ```
 
+Personal workers have a private, non-secret per-instance identity that Gateway binds at startup. A missing, shared or replaced worker is rejected without a browser operation. Restart Gateway after checking its worker configuration when a personal worker restarts. This only detects accidental shared or restarted instances under the trusted local socket assumption; it is not independent process or network-isolation attestation.
+
 Configure [personal browser policy](../docs/browser.md#set-up-a-personal-browser) on Gateway. Personal workers accept `open_personal` in place of `open`. Only Gateway supplies the `render` operation with `base` and `html` after a permitted fetch. The document limit is 256 KiB, with up to 1,540 KiB for the escaped envelope. Link clicks return a private `link` suggestion for Gateway to validate. Chromium runs offline with scripts disabled, blocked requests and no credential injection. Keep independent OS network isolation in place.
 
 ## Wire protocol
