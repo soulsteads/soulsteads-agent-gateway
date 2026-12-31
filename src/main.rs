@@ -782,6 +782,9 @@ async fn forward(
     } else {
         payload
     };
+    if let Some(controls) = &route.consequential {
+        controls.check_payment(&payload)?;
+    }
     if route
         .adapter
         .is_some_and(|adapter| !adapter.permits_input(&payload))
@@ -1174,7 +1177,7 @@ fn admit_dispatch(
             }
             let id = approval_id.ok_or(StatusCode::FORBIDDEN)?;
             approvals.check_approvers(id, store, &tx)?;
-            controls.charge(&tx, action.route)?;
+            controls.charge(&tx, action.route, action.body)?;
         }
         if let Some((mutation, request_id)) = operation {
             mutation.reserve_db(&tx, &grant.agent, action.route, request_id)?;

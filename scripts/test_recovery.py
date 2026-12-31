@@ -11,6 +11,19 @@ import recovery
 
 
 class RecoverySourceTests(unittest.TestCase):
+    def test_recovery_preserves_highest_daily_spend(self):
+        with contextlib.closing(sqlite3.connect(":memory:")) as old, contextlib.closing(sqlite3.connect(":memory:")) as new:
+            recovery.merge_spending(old, new)
+            new.execute("CREATE TABLE spend_usage(day,account,currency,spent)")
+            new.execute("INSERT INTO spend_usage VALUES(7,'fixture','USD',300)")
+            recovery.merge_spending(old, new)
+            new.execute("UPDATE spend_usage SET spent=200")
+            recovery.merge_spending(old, new)
+            self.assertEqual(old.execute("SELECT spent FROM spend_usage").fetchone(), (300,))
+            new.execute("UPDATE spend_usage SET currency='EUR'")
+            with self.assertRaises(ValueError):
+                recovery.merge_spending(old, new)
+
     def test_source_uses_an_explicit_read_only_uri(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "gateway #1?.sqlite"

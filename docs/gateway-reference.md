@@ -287,3 +287,30 @@ For the managed boundary checks, build the image and run `scripts/production-smo
 Supply a stable `Gateway-Operation-ID` for a logical mutation. Use 16–64 letters, digits, underscores, or hyphens. The generated Python client accepts `--operation-id`. Production automatic mutations require this ID. An approved mutation can use its approval ID. Providers that support the `Idempotency-Key` header can opt in with `"provider_idempotency_key": true` on the route.
 
 The gateway binds the ID to the agent, route, method, destination and exact input. Concurrent submissions can dispatch once. A repeat returns HTTP 409 and the recorded outcome when its binding matches. The gateway marks interrupted or ambiguous outcomes as uncertain. In **Operation receipts**, consult the provider’s record, choose the confirmed outcome and attach an evidence reference. Resolving a receipt keeps the ID reserved. Start a new operation only when its intended effect is appropriate.
+
+### Apply hard monetary limits
+
+For an existing typed payment POST with mandatory approvals, set a spending budget inside the route's `consequential` controls. Start with a synthetic provider. The following route fragment permits one-time USD payments of 60 or 80 cents to the named fixture and caps the account at one dollar per UTC day.
+
+```json
+{
+  "method": "POST",
+  "url": "https://example.com/pay",
+  "data_policy": {
+    "request": {"amount_minor":[60,80],"currency":["USD"],"payee":["fixture"],"recurring":[false]},
+    "response": {"ok":[true]}
+  },
+  "consequential": {
+    "account": "fixture",
+    "operation_daily_limit": 5,
+    "account_daily_limit": 5,
+    "spending": {"currency":"USD","per_payment":80,"daily":100,"payees":["fixture"]}
+  }
+}
+```
+
+Use integer minor units and exact, operator-defined payee aliases. Provide all four request fields. Both request and response contracts are required. A malformed shape is rejected. A disallowed payee, currency, recurrence or amount is refused before review. The gateway checks the daily balance at dispatch, even after two approvals. An approved second 60-cent payment would return 429 without reaching the provider.
+
+Keep all routes for one account on the same account identifier, currency and daily budget. The daily spend reservation commits in the same database transaction as the receipt. Failed or uncertain delivery and subsequent reconciliation never restore spending capacity that day. Recovery with a preserved database carries forward the greater recorded spend. Currency disagreement for the same account and day stops recovery.
+
+Recurring payments are disabled by default. Only opt in with `allow_recurring` if the provider independently controls future charges. The gateway accounts only for the submitted amount. It cannot enforce later debits outside the gateway. A model veto can add restrictions, and a model result cannot change the arithmetic.

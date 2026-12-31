@@ -130,6 +130,27 @@ def stopped_database(path):
         os.close(descriptor)
 
 
+def merge_spending(restored, newer):
+    if not newer.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='spend_usage'").fetchone():
+        return
+    restored.execute("""
+        CREATE TABLE IF NOT EXISTS spend_usage (
+            day INTEGER NOT NULL, account TEXT NOT NULL, currency TEXT NOT NULL,
+            spent INTEGER NOT NULL CHECK(spent>0), PRIMARY KEY(day,account)
+        )
+    """)
+    for row in newer.execute("SELECT day,account,currency,spent FROM spend_usage"):
+        current = restored.execute(
+            "SELECT currency FROM spend_usage WHERE day=? AND account=?", row[:2]
+        ).fetchone()
+        if current and current[0] != row[2]:
+            raise ValueError("currency mismatch between database histories")
+        restored.execute("""
+            INSERT INTO spend_usage(day,account,currency,spent) VALUES(?,?,?,?)
+            ON CONFLICT(day,account) DO UPDATE SET spent=max(spent,excluded.spent)
+        """, row)
+
+
 def merge_newer(restored, newer_path, database_id):
     with stopped_database(newer_path):
         with contextlib.closing(readonly(newer_path)) as newer:
@@ -151,6 +172,7 @@ def merge_newer(restored, newer_path, database_id):
                     VALUES(?,?,?,?,?,?,?,?,'uncertain')
                 """, entry)
                 restored.execute("INSERT INTO recovery_imports(agent,id) VALUES(?,?)", entry[:2])
+            merge_spending(restored, newer)
             for usage in newer.execute("SELECT day,account,operation,used FROM operation_usage"):
                 restored.execute("""
                     INSERT INTO operation_usage(day,account,operation,used) VALUES(?,?,?,?)

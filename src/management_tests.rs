@@ -1217,3 +1217,130 @@ async fn enterprise_suspension_distinct_votes_policy_revisions_and_durable_quota
     assert_eq!(inventory["agents"][0]["suspended"], true);
     upstream.abort();
 }
+
+#[tokio::test]
+async fn two_approved_payments_cannot_race_past_the_daily_cap() {
+    let db = FixtureDb::new();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let count = hits.clone();
+    let task = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            Router::new().fallback(any(move || {
+                count.fetch_add(1, Ordering::Relaxed);
+                async { Json(json!({"ok":true})) }
+            })),
+        )
+        .await
+        .unwrap()
+    });
+    let cfg = json!({
+        "agents":{"worker":["pay"]},
+        "routes":{"pay":{"method":"POST","url":"https://example.com/pay",
+          "data_policy":{"request":{"amount_minor":[60,120],"currency":["USD"],"payee":["fixture"],"recurring":[false,true]},"response":{"ok":[true]}},
+          "consequential":{"account":"fixture","operation_daily_limit":5,"account_daily_limit":5,
+            "spending":{"currency":"USD","per_payment":80,"daily":100,"payees":["fixture"]}}
+        }}
+    });
+    let mut app = App::new(
+        serde_json::from_value(cfg).unwrap(),
+        ADMIN.as_bytes(),
+        |_| None,
+    )
+    .unwrap()
+    .enable_accounts(&db.file())
+    .unwrap();
+    Arc::get_mut(&mut app.routes)
+        .unwrap()
+        .get_mut("pay")
+        .unwrap()
+        .url = format!("http://{addr}/pay").parse().unwrap();
+    let (admin, agent) = routers(app);
+    let owner = body(
+        json_request(
+            &admin,
+            "POST",
+            "/v1/auth/setup",
+            Some(ADMIN),
+            Some(json!({"username":OWNER,"password":PASSWORD})),
+        )
+        .await,
+    )
+    .await["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        json_request(
+            &admin,
+            "POST",
+            "/v1/users",
+            Some(&owner),
+            Some(json!({"username":OPERATOR,"password":PASSWORD,"role":"operator"}))
+        )
+        .await
+        .status(),
+        201
+    );
+    let operator = login(&admin, OPERATOR, PASSWORD).await;
+    let key = body(
+        json_request(
+            &admin,
+            "POST",
+            "/v1/keys",
+            Some(&owner),
+            Some(json!({"agent":"worker","routes":["pay"],"ttl_seconds":90})),
+        )
+        .await,
+    )
+    .await["key"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let pay = |amount: i64, recurring: bool, approval: Option<&str>| {
+        let mut req = Request::builder()
+            .method("POST")
+            .uri("/v1/proxy/pay")
+            .header(header::AUTHORIZATION, format!("Bearer {key}"))
+            .header(header::CONTENT_TYPE, "application/json");
+        if let Some(id) = approval {
+            req = req.header(crate::approval::APPROVAL_HEADER, id);
+        }
+        agent.clone().oneshot(req.body(Body::from(json!({"amount_minor":amount,"currency":"USD","payee":"fixture","recurring":recurring}).to_string())).unwrap())
+    };
+    assert_eq!(pay(120, false, None).await.unwrap().status(), 403);
+    assert_eq!(pay(60, true, None).await.unwrap().status(), 403);
+    let mut ids = Vec::new();
+    for _ in 0..2 {
+        let pending = pay(60, false, None).await.unwrap();
+        assert_eq!(pending.status(), 428);
+        let id = body(pending).await["approval_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let path = format!("/v1/approvals/{id}");
+        for voter in [&owner, &operator] {
+            assert_eq!(vote(&admin, &path, voter).await, 204);
+        }
+        ids.push(id);
+    }
+    let (left, right) = tokio::join!(pay(60, false, Some(&ids[0])), pay(60, false, Some(&ids[1])));
+    let codes = [
+        left.unwrap().status().as_u16(),
+        right.unwrap().status().as_u16(),
+    ];
+    assert!(codes == [200, 429] || codes == [429, 200], "{codes:?}");
+    for id in &ids {
+        assert!(
+            !pay(60, false, Some(id))
+                .await
+                .unwrap()
+                .status()
+                .is_success()
+        );
+    }
+    assert_eq!(hits.load(Ordering::Relaxed), 1);
+    task.abort();
+}

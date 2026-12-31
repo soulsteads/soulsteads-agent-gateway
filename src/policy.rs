@@ -340,13 +340,22 @@ impl Config {
             let web_approval = web_broker.is_some();
             if let Some(controls) = &route.consequential {
                 controls.validate()?;
-                let limit = controls.account_limit();
+                if controls.budget().is_some()
+                    && (method != Method::POST
+                        || data_policy.request.is_none()
+                        || data_policy.response.is_none()
+                        || route.adapter.is_some()
+                        || web_approval)
+                {
+                    return Err("Spending limits require a contracted direct POST operation.");
+                }
+                let limit = (controls.account_limit(), controls.budget());
                 if account_limits
-                    .insert(controls.account.clone(), limit)
+                    .insert(controls.account.clone(), limit.clone())
                     .is_some_and(|previous| previous != limit)
                 {
                     return Err(
-                        "consequential routes sharing an account must share its account_daily_limit",
+                        "consequential routes sharing an account must share account_daily_limit and daily currency budget",
                     );
                 }
                 if method == Method::GET
