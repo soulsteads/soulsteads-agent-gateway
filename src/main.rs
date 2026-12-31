@@ -782,14 +782,14 @@ async fn forward(
     } else {
         payload
     };
-    if let Some(controls) = &route.consequential {
-        controls.check_payment(&payload)?;
-    }
     if route
         .adapter
         .is_some_and(|adapter| !adapter.permits_input(&payload))
     {
         return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    if let Some(controls) = &route.consequential {
+        controls.check_payment(&payload)?;
     }
     let connected = if let Some(operation) = route.connection_operation {
         let input = connections::Request::parse(operation, &payload)?;
