@@ -2,7 +2,7 @@
 
 const decisionPath = '/v1/decision-model';
 const decisionRisks = {destructive: 'Destructive', pii: 'Personal information', confidential: 'Confidential'};
-const decisionBackendLabels = {openai: 'OpenAI-compatible', router: 'Semantic Router'};
+const decisionBackendLabels = {openai: 'OpenAI-compatible', decisions: 'Decisions API', router: 'Semantic Router'};
 let decisionSettings = null;
 let decisionDraft = null;
 let decisionOperations = [];
@@ -130,14 +130,20 @@ function decisionOutcome(selected = '', outcome = {risks: [], uncertain: false})
   $('decision-outcomes').append(group);
 }
 
+function decisionBackendFor(model) {
+  if (model?.semantic_router) return 'router';
+  return model?.endpoint.endsWith('/v1/decisions') ? 'decisions' : 'openai';
+}
+
 function renderDecisionConnection(model = null) {
   $('decision-enabled').checked = Boolean(model);
   decisionConnections.clear();
-  decisionBackend = model?.semantic_router ? 'router' : 'openai';
+  decisionBackend = decisionBackendFor(model);
   $('decision-backend').value = decisionBackend;
   $('decision-endpoint').value = model?.endpoint ?? '';
   $('decision-name').value = model?.model ?? '';
   $('decision-timeout').value = model?.timeout_ms ?? 2000;
+  $('decision-threshold').value = model?.threshold_percent ?? 50;
   $('decision-thinking').checked = Boolean(model?.disable_thinking);
   $('decision-router-hash').value = model?.semantic_router?.config_hash ?? '';
   $('decision-outcomes').replaceChildren();
@@ -148,16 +154,19 @@ function renderDecisionConnection(model = null) {
 function showDecisionBackend() {
   const backend = $('decision-backend').value;
   const router = backend === 'router';
+  const decisions = backend === 'decisions';
   $('decision-connection').hidden = !$('decision-enabled').checked;
   $('decision-router-config').hidden = !router;
-  $('decision-thinking-row').hidden = router;
+  $('decision-thinking-row').hidden = backend !== 'openai';
+  $('decision-threshold-row').hidden = !decisions;
   $('decision-endpoint').placeholder = router
     ? 'http://127.0.0.1:8080/api/v1/routing/preview'
-    : 'http://127.0.0.1:8000/v1/chat/completions';
+    : decisions ? 'http://127.0.0.1:8000/v1/decisions' : 'http://127.0.0.1:8000/v1/chat/completions';
   $('decision-model-label').textContent = router ? 'Router entrypoint' : 'Model ID';
   $('decision-endpoint-help').textContent = router
     ? 'Use the exact local preview URL your operator configured for Gateway.'
-    : 'Use a loopback address with an explicit port and the /v1/chat/completions path.';
+    : (decisions ? 'Use /v1/decisions or /openai/v1/decisions for Azure.' : 'Use /v1/chat/completions.') +
+      ' Enter a loopback HTTP URL with a port or the exact HTTPS URL configured on the server.';
   if (backend !== decisionBackend) {
     decisionConnections.set(decisionBackend, {endpoint: $('decision-endpoint').value, model: $('decision-name').value});
     const draft = decisionConnections.get(backend);
@@ -173,8 +182,17 @@ function decisionConnection() {
     endpoint: $('decision-endpoint').value.trim(),
     model: $('decision-name').value.trim(),
     timeout_ms: Number($('decision-timeout').value),
-    disable_thinking: $('decision-thinking').checked
+    disable_thinking: decisionBackend !== 'decisions' && $('decision-thinking').checked
   };
+  if (decisionBackendFor(result) === 'decisions' && decisionBackend === 'openai') {
+    throw new Error('Select Decisions API for this endpoint.');
+  }
+  if (decisionBackend === 'decisions') {
+    const threshold = Number($('decision-threshold').value);
+    if (!Number.isInteger(threshold) || threshold < 1 || threshold > 100) throw new Error('Enter a whole percentage from 1 to 100.');
+    if (threshold !== 50 || decisionDraft.decision_model?.threshold_percent != null) result.threshold_percent = threshold;
+    if (decisionBackendFor(result) !== 'decisions') throw new Error('Use /v1/decisions or /openai/v1/decisions.');
+  }
   if ($('decision-backend').value === 'router') {
     const outcomes = Object.create(null);
     for (const group of $('decision-outcomes').children) {
@@ -293,7 +311,7 @@ async function loadDecisionSettings(context) {
   if (active) mountDecisionStorage(context);
   else clearDecisionStorage();
   $('decision-active-model').textContent = active
-    ? `${decisionBackendLabels[active.semantic_router ? 'router' : 'openai']} · ${active.model}`
+    ? `${decisionBackendLabels[decisionBackendFor(active)]} · ${active.model} · ${new URL(active.endpoint).host}`
     : 'Off';
   $('decision-active').hidden = false;
   loadDecisionDraft(decisionSettings);

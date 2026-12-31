@@ -640,6 +640,19 @@ fn review_rejects_remote_classifier_and_incomplete_policy() {
     }
 }
 
+#[test]
+fn decision_api_key_is_reserved_for_the_classifier() {
+    let cfg = json!({"agents":{"reader":["read"]},"routes":{"read":{
+        "url":"https://example.com","method":"GET","bearer_env":"GATEWAY_DECISION_API_KEY"
+    }}});
+    assert!(
+        serde_json::from_value::<Config>(cfg)
+            .unwrap()
+            .compile(|_| Some("synthetic-decision-key".into()))
+            .is_err()
+    );
+}
+
 #[tokio::test]
 async fn domain_lists_are_optional_case_insensitive_and_deny_takes_precedence() {
     for (domains, read, write) in [

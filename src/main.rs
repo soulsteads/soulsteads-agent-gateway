@@ -192,7 +192,7 @@ impl App {
         let limit_config = std::mem::take(&mut config.agent_limits);
         let oauth = config.take_oauth()?;
         let agent_reviews = std::mem::take(&mut config.agent_reviews);
-        let router_credential = decision::RouterCredential::from_environment(&get_secret)?;
+        let decision_bindings = decision::Bindings::from_environment(&get_secret)?;
         let domains = Arc::new(config.domains.clone());
         let (routes, agents, agent_modes, model_config) = config.compile(get_secret)?;
         if routes.values().any(|route| {
@@ -239,9 +239,9 @@ impl App {
                 &routes,
                 &agents,
                 &agent_modes,
-                router_credential.as_ref(),
+                &decision_bindings,
             )?,
-            router_credential,
+            decision_bindings,
         ));
         let client = reqwest::Client::builder()
             .no_proxy()

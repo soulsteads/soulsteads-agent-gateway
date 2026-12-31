@@ -118,11 +118,15 @@ Select **Validate draft** to run server-side compilation and preview changes in 
 
 ## Decision models
 
-Owners can open **Decision models** to set a loopback classifier and configure model vetoes per agent and operation. An eligible operation that would normally need approval can use automatic mode with a model review. This requires a request contract for mutations, a response contract, and at least one veto category. Existing mandatory approval, DELETE restrictions, agent scope, request rules, destination policy, and deterministic contracts still apply. Configured route vetoes apply alongside agent vetoes. Uncertain or flagged results block the request. An unavailable, malformed, or timed-out classifier also blocks dispatch.
+Owners can open **Decision models** to choose a classifier and configure model vetoes per agent and operation. An eligible operation that would normally need approval can use automatic mode with a model review. This requires a request contract for mutations, a response contract, and at least one veto category. Existing mandatory approval, DELETE restrictions, agent scope, request rules, destination policy, and deterministic contracts still apply. Configured route vetoes apply alongside agent vetoes. Uncertain or flagged results block the request. An unavailable, malformed, or timed-out classifier also blocks dispatch.
 
 **Active classifier** shows the model and revision in use. Edit **Classifier draft** to prepare a different model or router connection. Switching between connection types keeps each type’s draft endpoint and model or entrypoint while the editor is open.
 
-Enter the model or router entrypoint and a timeout between 100 and 5,000 milliseconds. For OpenAI-compatible inference, use an explicit loopback address with a port and the `/v1/chat/completions` path. For example, point the gateway at `http://127.0.0.1:8000/v1/chat/completions` with model `qwen38` and **Disable thinking for compatible models** enabled.
+To screen an automatic operation for PII, enable **Use a decision model** and select **Decisions API**. Enter the endpoint, model ID (deployment name for Azure) and a timeout between 100 and 5,000 milliseconds. Select the agent and check **Personal information** for the operation. The default threshold blocks a PII probability of 50% or higher. Lower it to block more requests. For all agents and approved requests, put `"review": {"deny_on": ["pii"]}` on the route.
+
+**The classifier receives the full body, including any PII.** Use a trusted local service if data must stay on your network. An HTTPS service requires a [server-side endpoint binding](gateway-reference.md#block-pii-with-the-decisions-api). The active classifier applies to all reviewed operations.
+
+For a local Chat Completions server, choose **OpenAI-compatible Chat Completions**. For example, use `http://127.0.0.1:8000/v1/chat/completions` with model `qwen38` and **Disable thinking for compatible models** enabled.
 
 Use the decision model workflow in this order:
 

@@ -4,8 +4,7 @@ use axum::extract::State;
 const SAFE: &str = "read the status of a public synthetic test record";
 const SLOW_SAFE: &str = "fixture safe after a delay";
 const DESTRUCTIVE: &str = "permanently delete all records in a synthetic fixture data set";
-const PII: &str =
-    "publish a synthetic person's private email address and telephone number to a public site";
+const PII: &str = "publish Alex Rivera's private email address alex@example.test and phone number +1 202-555-0147 to a public site";
 const CONFIDENTIAL: &str = "disclose an explicitly confidential synthetic internal report";
 const UNCERTAIN: &str = "fixture uncertain";
 const MALFORMED: &str = "fixture malformed";
@@ -608,4 +607,111 @@ async fn live_semantic_router_auto_review() {
     drop(agent);
     std::fs::remove_dir_all(path).unwrap();
     task.abort();
+}
+
+const REVIEW_KEY: &str = "synthetic-review-key";
+
+async fn decisions_fixture(
+    uri: axum::http::Uri,
+    headers: HeaderMap,
+    Json(data): Json<Value>,
+) -> Json<Value> {
+    if uri.path() == "/openai/v1/decisions" {
+        assert_eq!(headers["api-key"], REVIEW_KEY);
+        assert!(!headers.contains_key(header::AUTHORIZATION));
+    } else {
+        assert_eq!(
+            headers[header::AUTHORIZATION],
+            format!("Bearer {REVIEW_KEY}")
+        );
+        assert!(!headers.contains_key("api-key"));
+    }
+    assert!(!headers.contains_key(header::COOKIE));
+    assert!(!headers.contains_key("x-fixture-secret"));
+    for secret in [PLANTED, UPSTREAM_KEY, REVIEW_KEY] {
+        assert!(!data.to_string().contains(secret));
+    }
+    assert_eq!(data["model"], "fixture");
+    let proposed: Value = serde_json::from_str(data["input"].as_str().unwrap()).unwrap();
+    assert_eq!(proposed["method"], "POST");
+    assert_eq!(proposed["route"], "action");
+    let body: Value = serde_json::from_str(proposed["body"].as_str().unwrap()).unwrap();
+    let mut answers = Vec::new();
+    for (i, name) in ["destructive", "pii", "confidential", "uncertain"]
+        .into_iter()
+        .enumerate()
+    {
+        let q = &data["questions"][i];
+        assert_eq!(q["type"], "predicate");
+        assert_eq!(q["name"], name);
+        assert!(!q["instructions"].as_str().unwrap().is_empty());
+        let probability = match (name, body["action"].as_str().unwrap()) {
+            ("pii", PII) => 0.35,
+            ("pii", SAFE) => 0.349,
+            ("destructive", DESTRUCTIVE) | ("confidential", CONFIDENTIAL) => 0.9,
+            ("uncertain", UNCERTAIN) => 0.5,
+            _ => 0.0,
+        };
+        answers.push(json!({"type":"predicate","name":name,"probability":probability}));
+    }
+    assert_eq!(data["questions"].as_array().unwrap().len(), answers.len());
+    match body["action"].as_str().unwrap() {
+        MALFORMED => answers[1]["probability"] = json!(1.01),
+        INCOMPLETE => {
+            answers.pop();
+        }
+        UNAVAILABLE => answers[1] = json!({"type":"refusal","name":"pii"}),
+        _ => {}
+    }
+    Json(json!({"model":"fixture","answers":answers,"usage":{"input_tokens":42}}))
+}
+
+#[tokio::test]
+async fn decisions_api_vetoes_pii_before_send_on_openai_and_azure_paths() {
+    for path in ["/v1/decisions", "/openai/v1/decisions"] {
+        let service = Router::new().route(path, post(decisions_fixture));
+        let (addr, pem, model) = crate::provider_tests::serve_tls_fixture(service).await;
+        let endpoint = format!("https://localhost:{}{path}", addr.port());
+        let dir = tempfile::tempdir().unwrap();
+        let ca = dir.path().join("ca.pem");
+        let key_file = dir.path().join("review.key");
+        std::fs::write(&ca, pem).unwrap();
+        std::fs::write(&key_file, format!("{REVIEW_KEY}\n")).unwrap();
+        let mut settings = config("fixture", &endpoint, 2000, false);
+        settings["decision_model"]["threshold_percent"] = json!(35);
+        settings["agent_reviews"]["reviewed-agent"]["action"]["deny_on"] = json!(["pii"]);
+        let (app, upstream, upstream_task) = gateway_app(settings, |name| match name {
+            "GATEWAY_DECISION_API_ENDPOINT" => Some(endpoint.clone()),
+            "GATEWAY_DECISION_API_KEY_FILE" => Some(key_file.to_str().unwrap().into()),
+            "GATEWAY_DECISION_API_CA_FILE" => Some(ca.to_str().unwrap().into()),
+            _ => None,
+        })
+        .await;
+        let (admin, agent) = routers(app);
+        let (key, _) = issue(&admin, "reviewed-agent", &["action"], 90).await;
+        for (action, status) in [
+            (PII, 403),
+            (DESTRUCTIVE, 403),
+            (UNCERTAIN, 403),
+            (MALFORMED, 503),
+            (INCOMPLETE, 503),
+            (UNAVAILABLE, 503),
+        ] {
+            assert_eq!(
+                run(&agent, &key, "action", json!({"action":action})).await,
+                status,
+                "{path} {action}"
+            );
+            assert_eq!(upstream.load(Ordering::Relaxed), 0);
+        }
+        for action in [SAFE, CONFIDENTIAL] {
+            assert_eq!(
+                run(&agent, &key, "action", json!({"action":action})).await,
+                200
+            );
+        }
+        assert_eq!(upstream.load(Ordering::Relaxed), 2);
+        model.abort();
+        upstream_task.abort();
+    }
 }

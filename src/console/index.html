@@ -206,7 +206,7 @@
             </details>
           </section>
           <section class="card" id="decision-admin" hidden>
-            <div class="page-heading"><div><h2>Decision models</h2><p>Set the local classifier and choose which automatic operations require a model review.</p></div></div>
+            <div class="page-heading"><div><h2>Decision models</h2><p>Choose a classifier and which automatic operations require review.</p></div></div>
             <div id="decision-active" class="surface decision-active" hidden>
               <div><span>Active classifier</span><strong id="decision-active-model"></strong></div>
               <span id="decision-revision" class="badge"></span>
@@ -216,14 +216,20 @@
               <label class="check"><input id="decision-enabled" type="checkbox"> Use a decision model</label>
               <div id="decision-connection" hidden>
                 <label for="decision-backend">Backend</label>
-                <select id="decision-backend"><option value="openai">OpenAI-compatible</option><option value="router">Semantic Router preview</option></select>
-                <label for="decision-endpoint">Local endpoint</label>
+                <select id="decision-backend"><option value="openai">OpenAI-compatible Chat Completions</option><option value="decisions">Decisions API (local, OpenAI or Azure)</option><option value="router">Semantic Router preview</option></select>
+                <label for="decision-endpoint">Classifier endpoint</label>
                 <input class="decision-wide" id="decision-endpoint" type="url" maxlength="512" spellcheck="false" placeholder="http://127.0.0.1:8000/v1/chat/completions" aria-describedby="decision-endpoint-help">
                 <p id="decision-endpoint-help"></p>
+                <p>The classifier receives the full request body before it can block a send. Use a trusted local model if personal information must stay on your network.</p>
                 <label id="decision-model-label" for="decision-name">Model ID</label>
                 <input class="decision-wide" id="decision-name" type="text" maxlength="128" spellcheck="false">
                 <label for="decision-timeout">Timeout (ms)</label>
                 <input id="decision-timeout" type="number" min="100" max="5000" step="1">
+                <div id="decision-threshold-row" hidden>
+                  <label for="decision-threshold">Block selected risks at or above (%)</label>
+                  <input id="decision-threshold" type="number" min="1" max="100" step="1" value="50">
+                  <p>Lower values block more requests. Gateway also blocks when the model estimates at least a 50% chance that it lacks enough context.</p>
+                </div>
                 <label id="decision-thinking-row" class="check"><input id="decision-thinking" type="checkbox"> Disable thinking for compatible models</label>
                 <div id="decision-router-config" hidden>
                   <p>The gateway supplies the authentication token for its configured preview endpoint.</p>

@@ -1,3 +1,5 @@
+mod api;
+
 use reqwest::{
     Url,
     header::{AUTHORIZATION, HeaderValue},
@@ -38,6 +40,8 @@ pub(crate) struct ModelConfig {
     disable_thinking: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     semantic_router: Option<RouterConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    threshold_percent: Option<u8>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -47,8 +51,34 @@ struct RouterConfig {
     outcomes: HashMap<String, Decision>,
 }
 
-// This credential is loaded from the server environment, outside the mutable owner document.
-pub(crate) struct RouterCredential {
+pub(crate) struct Bindings {
+    router: Option<RouterCredential>,
+    api: Option<api::Binding>,
+}
+
+impl Bindings {
+    pub(crate) fn from_environment(
+        get: &impl Fn(&str) -> Option<String>,
+    ) -> Result<Self, &'static str> {
+        Ok(Self {
+            router: RouterCredential::from_environment(get)?,
+            api: api::Binding::from_environment(get)?,
+        })
+    }
+}
+
+fn read_token_file(path: String) -> Result<String, &'static str> {
+    let mut content = String::new();
+    std::fs::File::open(path)
+        .and_then(|file| file.take(4099).read_to_string(&mut content))
+        .map_err(|_| "cannot read decision model token file")?;
+    if content.len() > 4098 {
+        return Err("decision model token file is too large");
+    }
+    Ok(content.trim_end_matches(['\r', '\n']).to_owned())
+}
+
+struct RouterCredential {
     endpoint: Url,
     authorization: HeaderValue,
 }
@@ -64,11 +94,7 @@ impl RouterCredential {
             (None, None, None) => Ok(None),
             (Some(endpoint), Some(token), None) => Self::new(&endpoint, &token).map(Some),
             (Some(endpoint), None, Some(path)) => {
-                let mut content = String::new();
-                std::fs::File::open(path)
-                    .and_then(|file| file.take(4097).read_to_string(&mut content))
-                    .map_err(|_| "cannot read decision router token file")?;
-                Self::new(&endpoint, content.trim_end_matches(['\r', '\n'])).map(Some)
+                Self::new(&endpoint, &read_token_file(path)?).map(Some)
             }
             _ => Err("configure the decision router endpoint and exactly one token source"),
         }
@@ -260,6 +286,9 @@ impl RouterConfig {
 }
 
 enum Backend {
+    Decisions {
+        threshold_percent: u8,
+    },
     OpenAi {
         disable_thinking: bool,
     },
@@ -278,14 +307,14 @@ pub(crate) struct DecisionModel {
 }
 
 impl DecisionModel {
-    pub(crate) fn new(
-        config: ModelConfig,
-        credential: Option<&RouterCredential>,
-    ) -> Result<Self, &'static str> {
+    pub(crate) fn new(config: ModelConfig, bindings: &Bindings) -> Result<Self, &'static str> {
+        let mut client = reqwest::Client::builder();
         let (url, backend) = if let Some(router) = config.semantic_router {
             router.validate()?;
             let url = loopback_url(&config.endpoint, "/api/v1/routing/preview")?;
-            let credential = credential
+            let credential = bindings
+                .router
+                .as_ref()
                 .filter(|credential| credential.endpoint == url)
                 .ok_or("the decision router endpoint must match the gateway credential binding")?;
             (
@@ -296,21 +325,44 @@ impl DecisionModel {
                 },
             )
         } else {
-            let url = loopback_url(&config.endpoint, "/v1/chat/completions")?;
-            (
-                url,
-                Backend::OpenAi {
+            let parsed = Url::parse(&config.endpoint).map_err(|_| "invalid decision model URL")?;
+            let backend = match parsed.path() {
+                api::CHAT => Backend::OpenAi {
                     disable_thinking: config.disable_thinking,
                 },
-            )
+                api::DECISIONS | api::AZURE => {
+                    let threshold_percent = config.threshold_percent.unwrap_or(50);
+                    if !(1..=100).contains(&threshold_percent) || config.disable_thinking {
+                        return Err(
+                            "Decisions requires a threshold from 1 to 100 and no chat options",
+                        );
+                    }
+                    Backend::Decisions { threshold_percent }
+                }
+                _ => return Err("unsupported decision API path"),
+            };
+            let url = if parsed.scheme() == "https" {
+                client = bindings
+                    .api
+                    .as_ref()
+                    .ok_or("configure GATEWAY_DECISION_API_ENDPOINT to allow network review")?
+                    .configure(&config.endpoint, client)?;
+                parsed
+            } else {
+                loopback_url(&config.endpoint, parsed.path())?
+            };
+            (url, backend)
         };
+        if config.threshold_percent.is_some() && !matches!(backend, Backend::Decisions { .. }) {
+            return Err("threshold_percent requires a Decisions endpoint");
+        }
         if !valid_model_name(&config.model) {
             return Err("invalid decision model name");
         }
         if !(100..=5000).contains(&config.timeout_ms) {
             return Err("decision model timeout_ms must be between 100 and 5000");
         }
-        let client = reqwest::Client::builder()
+        let client = client
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
@@ -328,6 +380,10 @@ impl DecisionModel {
 
     pub(crate) fn audit_label(&self) -> String {
         match &self.backend {
+            Backend::Decisions { threshold_percent } => format!(
+                "decisions model={} threshold_percent={threshold_percent}",
+                self.model
+            ),
             Backend::OpenAi { .. } => format!("openai-compatible model={}", self.model),
             Backend::SemanticRouter { config, .. } => {
                 format!(
@@ -377,6 +433,7 @@ impl DecisionModel {
         let proposed = json!({"route":route, "method":method, "destination":destination.as_str(), "body":body});
         let request = self.client.post(self.endpoint.clone());
         let (request, payload) = match &self.backend {
+            Backend::Decisions { .. } => (request, api::payload(&self.model, &proposed)),
             Backend::OpenAi { disable_thinking } => {
                 let mut payload = json!({
                     "model": self.model,
@@ -416,8 +473,12 @@ impl DecisionModel {
             }
             data.extend_from_slice(&chunk);
         }
-        if let Backend::SemanticRouter { config, .. } = &self.backend {
-            return config.result(&self.model, &data);
+        match &self.backend {
+            Backend::Decisions { threshold_percent } => {
+                return api::result(&data, *threshold_percent);
+            }
+            Backend::SemanticRouter { config, .. } => return config.result(&self.model, &data),
+            Backend::OpenAi { .. } => {}
         }
         let completion: Completion = serde_json::from_slice(&data).ok()?;
         let [choice] = completion.choices.as_slice() else {
@@ -439,6 +500,44 @@ impl DecisionModel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decisions_api_requires_explicit_network_binding_and_valid_threshold() {
+        let endpoint = "https://review.example.test/v1/decisions";
+        let empty = Bindings::from_environment(&|_| None).unwrap();
+        let bound = Bindings::from_environment(&|name| match name {
+            "GATEWAY_DECISION_API_ENDPOINT" => Some(endpoint.into()),
+            "GATEWAY_DECISION_API_KEY" => Some("synthetic-key".into()),
+            _ => None,
+        })
+        .unwrap();
+        let compile = |bindings: &Bindings, url: &str, threshold: Option<u8>| {
+            let config = json!({"endpoint":url, "model":"fixture", "threshold_percent":threshold});
+            DecisionModel::new(serde_json::from_value(config).unwrap(), bindings)
+        };
+        assert!(compile(&empty, endpoint, None).is_err());
+        assert!(compile(&bound, endpoint, None).is_ok());
+        for url in [
+            "http://review.example.test/v1/decisions",
+            "https://other.example.test/v1/decisions",
+            "https://review.example.test/openai/v1/decisions",
+            "https://review.example.test/v1/chat/completions",
+            "https://review.example.test/v1/decisions?query",
+        ] {
+            assert!(compile(&bound, url, None).is_err());
+        }
+        let local = "http://127.0.0.1:8000/v1/decisions";
+        assert!(matches!(
+            compile(&empty, local, None).unwrap().backend,
+            Backend::Decisions {
+                threshold_percent: 50
+            }
+        ));
+        for threshold in [0, 101] {
+            assert!(compile(&bound, local, Some(threshold)).is_err());
+        }
+        assert!(compile(&bound, "http://[::1]:8000/v1/chat/completions", Some(50)).is_err());
+    }
 
     #[test]
     fn router_requires_expected_decision_provenance_and_mapped_selection() {
@@ -485,7 +584,10 @@ mod tests {
     #[test]
     fn router_token_cannot_follow_owner_endpoint_changes_or_cross_backend() {
         let endpoint = "http://127.0.0.1:8000/api/v1/routing/preview";
-        let credentials = RouterCredential::new(endpoint, "synthetic-router-secret").unwrap();
+        let bindings = Bindings {
+            router: Some(RouterCredential::new(endpoint, "synthetic-router-secret").unwrap()),
+            api: None,
+        };
         let config = json!({
             "model":"route/decide","endpoint":endpoint,
             "semantic_router":{"config_hash":"12".repeat(32),"outcomes":{
@@ -493,8 +595,7 @@ mod tests {
                 "block":{"risks":["destructive","pii","confidential"],"uncertain":false}
             }}
         });
-        let compile =
-            |body| DecisionModel::new(serde_json::from_value(body).unwrap(), Some(&credentials));
+        let compile = |body| DecisionModel::new(serde_json::from_value(body).unwrap(), &bindings);
         assert!(compile(config.clone()).is_ok());
         let mut other_port = config.clone();
         other_port["endpoint"] = json!("http://127.0.0.1:8001/api/v1/routing/preview");

@@ -230,6 +230,8 @@ Each agent defaults to eight concurrent route calls, 120 calls per minute and 64
 
 ## Optional decision model
 
+For a network model, OpenAI or Azure, see [Block PII with the Decisions API](#block-pii-with-the-decisions-api).
+
 Omit `decision_model`, route `review`, and `agent_reviews` to run without a model. To review a route, add the top-level `decision_model` block and a `review` block on that route. For example:
 
 ```json
@@ -267,8 +269,54 @@ The selected route must belong to the agent and qualify for automatic execution.
 For a model server that accepts Qwen's chat template option, set `"disable_thinking":true` in `decision_model` to request a direct JSON verdict within the completion limit. Run `scripts/local-model-smoke.sh` to check this path against `qwen38` on `http://127.0.0.1:8000/v1`. The smoke test runs through the automatic gateway route and confirms that only the benign synthetic request reaches a disposable upstream. Override the model name or full chat-completions endpoint with `GATEWAY_LOCAL_DECISION_MODEL_NAME` or `GATEWAY_LOCAL_DECISION_MODEL_ENDPOINT`.
 
 - The model is a veto, not an authorization source. The gateway first validates the workload key, route, method, and body. It blocks a flagged `deny_on` category or an uncertain verdict with `403`; timeout, overload, failure, and malformed replies produce `503`. It checks the workload key again before sending the request upstream. Unreviewed routes do not call the model.
-- Only explicit loopback model endpoints are accepted. Run a trusted, local OpenAI-compatible server that supports `/v1/chat/completions` with JSON mode in the gateway's network namespace. With Docker, the gateway container's loopback is not the host's loopback; the baseline Compose demo does not run a model. Do not run a local model endpoint that relays to a cloud API or retains prompts. The gateway shares the fixed destination, method, route name, and full validated JSON body, which may contain the very data being screened. It does not share credentials from headers or inject the upstream credential into this request. The gateway logs verdicts, not prompts or response text.
 - Reviewed requests accept at most 16 KiB of body. Oversized bodies are rejected with `413`, not silently truncated. This is a best-effort check: an LLM can miss PII, misread an API's side effects, or be manipulated by content in the request. Keep fixed route policies and deterministic rules for operations or data that must never leave. This checks outbound requests, not upstream responses.
+
+### Block PII with the Decisions API
+
+**Choose who can see the data first.** The classifier receives the route, method, fixed destination and full validated JSON body before Gateway decides whether to send it to the destination. A hosted classifier sees any personal data in that input. If the data must stay on your network, run a trusted classifier there and disable prompt retention and external forwarding. Gateway keeps workload and upstream credentials out of the review and logs the verdict without the input or response text.
+
+For a classifier on another machine, set the exact HTTPS endpoint in the Gateway service environment. For example, a private model server with a private certificate authority could use these settings.
+
+```sh
+export GATEWAY_DECISION_API_ENDPOINT=https://review.example.net/v1/decisions
+export GATEWAY_DECISION_API_CA_FILE=/etc/soulsteads/review-ca.pem
+```
+
+Set the same URL and the server's model ID in your initial Gateway configuration. This example screens every agent using the route, including requests that received human approval.
+
+```json
+{
+  "decision_model": {
+    "endpoint": "https://review.example.net/v1/decisions",
+    "model": "local-review",
+    "threshold_percent": 50,
+    "timeout_ms": 3000
+  },
+  "routes": {
+    "send-message": {
+      "method": "POST",
+      "url": "https://api.example.com/v1/messages",
+      "review": { "deny_on": ["pii"] }
+    }
+  },
+  "agents": { "support-agent": ["send-message"] }
+}
+```
+
+For an existing operator database, edit the active model in [Decision models](operator-console.md#decision-models). Gateway reads the file model only for the initial revision. One classifier serves all reviewed operations. Changing it changes where all reviewed bodies go.
+
+| Classifier | Endpoint | Model and authentication |
+| --- | --- | --- |
+| Same network namespace | `http://127.0.0.1:8000/v1/decisions` | Local model ID, no key |
+| Private HTTPS service | `https://review.example.net/v1/decisions` | Local model ID, optional bearer key |
+| [OpenAI](https://developers.openai.com/api/docs/guides/decisions) | `https://api.openai.com/v1/decisions` | `gpt-6-luna`, bearer key |
+| [Azure OpenAI](https://learn.microsoft.com/azure/foundry/openai/how-to/decisions) | `https://your-resource.openai.azure.com/openai/v1/decisions` | Your deployment name, `api-key` header |
+
+For a keyed service, set `GATEWAY_DECISION_API_KEY_FILE` to a protected file containing the key or use `GATEWAY_DECISION_API_KEY`. Choose one source. Omit `GATEWAY_DECISION_API_CA_FILE` for publicly trusted certificates. Restart Gateway after changing these server settings. Only one HTTPS URL can be bound at a time. Use a lowercase hostname, omit the default port and leave credentials, query and fragment out of the URL. The key stays out of console settings and history. Gateway sends it only to the bound endpoint and never follows redirects.
+
+A local server that only supports JSON-mode Chat Completions can use `/v1/chat/completions` on loopback or bound HTTPS. Omit `threshold_percent` for that protocol. Plain HTTP requires an explicit port on `127.0.0.1` or `[::1]` and needs no server binding. In Docker this is the container's own network namespace.
+
+Gateway sends one POST with four named predicate questions in order, `destructive`, `pii`, `confidential` and `uncertain`. A selected risk blocks dispatch at or above `threshold_percent` (integer 1–100, default 50). Uncertainty always blocks at 50% or above. Missing, refused, mismatched or invalid answers stop dispatch with `503`. Run the synthetic test and check representative, non-sensitive examples before choosing a threshold. A passing test cannot guarantee detection of every instance of PII.
 
 ## Verify network isolation
 

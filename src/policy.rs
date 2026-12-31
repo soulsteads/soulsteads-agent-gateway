@@ -456,6 +456,7 @@ impl Config {
                     || env.starts_with("GATEWAY_OPERATOR_")
                     || env.starts_with("GATEWAY_TLS_")
                     || env.starts_with("GATEWAY_DECISION_ROUTER_")
+                    || env.starts_with("GATEWAY_DECISION_API_")
                     || env.starts_with("GATEWAY_OPENBAO_")
                     || env.starts_with("GATEWAY_OPERATOR_")
                     || env.starts_with("GATEWAY_OAUTH_")
