@@ -64,7 +64,9 @@ Select **Compare PII blocks in shadow mode**. This adds a `shadow` policy for on
 
 A shadow policy accepts a PII scan or questions. Questions require a trusted local Decisions reviewer and an existing live review on the request. A separate client and two background slots isolate candidate checks. Larger bodies, saturation or ineligible traffic show as skipped. A 750 ms deadline or malformed answer yields unavailable. Neither counts as a clear finding. The underlying local model service may still share compute resources. No second provider request or new approval is created.
 
-To promote a candidate, change its direction to `outbound`, set `screening.local_only` if needed and repeat preview, consent and testing. Check the reviewer list carefully. The promoted policy can change where requests go for review.
+Set `"sample_percent": 10` on the shadow policy to randomly select about one in ten admitted requests. The default is 100. Unselected requests leave no comparison. Activity counts skipped and unavailable checks separately. **Mark false positive** and **Undo false positive** annotate the selected candidate detection only. Feedback expires with the comparison and has no effect on live totals, policy or enforcement.
+
+To promote a candidate, remove `sample_percent`, change its direction to `outbound`, set `screening.local_only` if needed and repeat preview, consent and testing. Check the reviewer list carefully. The promoted policy can change where requests go for review.
 
 ## Limit a key to an operator task
 

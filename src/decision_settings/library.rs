@@ -18,6 +18,7 @@ struct Policy {
     id: String,
     direction: Direction,
     specialist: Option<String>,
+    sample_percent: Option<u8>,
     #[serde(default)]
     screening: Screening,
     #[serde(default)]
@@ -63,6 +64,7 @@ pub(crate) struct Plan {
     pub(crate) inbound: Screening,
     pub(crate) intent: Screening,
     pub(crate) event: Option<crate::task::Event>,
+    pub(crate) sample_percent: Option<u8>,
     pub(crate) shadow: Option<(String, Screening)>,
     pub(crate) block_credentials: bool,
     pub(crate) audience: Option<String>,
@@ -93,6 +95,7 @@ impl Plan {
                 if self.shadow.is_some() {
                     return Err("Choose a single shadow candidate per operation.");
                 }
+                self.sample_percent = rule.sample_percent;
                 self.shadow = Some((rule.id.clone(), rule.screening.clone()));
                 return Ok(());
             }
@@ -206,6 +209,11 @@ impl Active {
                 return Err("A message policy needs a named audience and at least one question.");
             }
             rule.screening.validate()?;
+            if let Some(rate) = rule.sample_percent
+                && (rule.direction != Direction::Shadow || !(1..=100).contains(&rate))
+            {
+                return Err("Only shadow policies accept sample_percent between 1 and 100.");
+            }
             if let Some(id) = &rule.specialist
                 && (rule.direction != Direction::Outbound
                     || rule.screening.questions.is_empty()

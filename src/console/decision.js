@@ -376,16 +376,25 @@ async function loadDecisionActivity(context) {
   const rate = result.count ? Math.round(100 * result.detections / result.count) : 0;
   $('decision-stats').textContent = result.count + ' checks · ' + result.detections + ' detections (' + rate + '%) · ' +
     result.false_positives + ' marked false positive · ' + (result.mean_ms ?? 0) + ' ms average';
-  list('decision-comparisons', (result.comparisons ?? []).reverse(), 'No comparisons yet.', item =>
-    row(item.route + ' · ' + item.policy, 'Revision ' + item.revision + ' · ' + item.active + ' → ' + item.candidate + ' · ' + item.elapsed_ms + ' ms'));
+  const feedback = (sample, stage) => sample.detected ? button(sample.false_positive ? 'Undo false positive' : 'Mark false positive',
+    decisionAction(async ctx => {
+      await api(ctx, decisionPath + '/analytics', {method: 'PUT', body: JSON.stringify({
+        request_id: sample.request_id, stage, false_positive: !sample.false_positive
+      })});
+      if (session === ctx) await loadDecisionActivity(ctx);
+    })) : null;
+  const comparisons = result.comparisons ?? [];
+  if (comparisons.length) {
+    const count = outcome => comparisons.filter(item => item.candidate === outcome).length;
+    $('decision-stats').textContent += ' · Shadow results: ' + comparisons.length + ' sampled · ' +
+      count('skipped') + ' skipped · ' + count('unavailable') + ' unavailable · ' +
+      comparisons.filter(item => item.false_positive).length + ' marked false positive';
+  }
+  list('decision-comparisons', comparisons.reverse(), 'No comparisons yet.', item =>
+    row(item.route + ' · ' + item.policy, 'Revision ' + item.revision + ' · ' + item.active + ' → ' +
+      item.candidate + ' · ' + item.elapsed_ms + ' ms', feedback(item, 'shadow')));
   list('decision-samples', result.samples.reverse(), 'No checks recorded yet.', sample => {
-    const action = sample.detected ? button(sample.false_positive ? 'Undo false positive' : 'Mark false positive',
-      decisionAction(async ctx => {
-        await api(ctx, decisionPath + '/analytics', {method: 'PUT', body: JSON.stringify({
-          request_id: sample.request_id, stage: sample.stage, false_positive: !sample.false_positive
-        })});
-        if (session === ctx) await loadDecisionActivity(ctx);
-      })) : null;
+    const action = feedback(sample, sample.stage);
     return row(sample.route + ' · ' + sample.stage + ' · ' + sample.outcome,
       'Revision ' + sample.revision + ' · ' + sample.elapsed_ms + ' ms · ' + sample.request_id, action);
   });
@@ -688,7 +697,7 @@ $('decision-preview').addEventListener('click', decisionAction(async context => 
     const risks = `Agent vetoes ${formatDecisionRisks(item.before?.deny_on)} → ${formatDecisionRisks(item.after?.deny_on)}`;
     const base = item.route_review ? ` · Route vetoes ${formatDecisionRisks(item.route_review.deny_on)}` : '';
     const screening = describeScreeningChange(item.screening_before, item.screening_after);
-    const explain = p => p ? [p.ids.join(', '), p.class, p.event, p.intent?.questions?.length && 'task review', p.inbound?.questions?.length && 'response review', p.shadow && 'shadow', p.block_credentials && 'block credentials', p.audience].filter(Boolean).join(' · ') : 'none';
+    const explain = p => p ? [p.ids.join(', '), p.class, p.event, p.intent?.questions?.length && 'task review', p.inbound?.questions?.length && 'response review', p.shadow && 'shadow ' + (p.sample_percent ?? 100) + '%', p.block_credentials && 'block credentials', p.audience].filter(Boolean).join(' · ') : 'none';
     const extra = item.local_content ? ' · Local content ' + item.local_content.join(' · ') : '';
     const specialistPolicy = describeSpecialistChange(item.plan_before?.specialists, item.plan_after?.specialists);
     const bindings = extra + ' · Policies ' + explain(item.plan_before) + ' → ' + explain(item.plan_after) +

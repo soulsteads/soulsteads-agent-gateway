@@ -26,14 +26,13 @@ impl Analytics {
         journal: Option<&crate::audit::Journal>,
         route: &str,
         revision: u64,
-        source: Option<(&DecisionModel, &str)>,
+        source: (&str, Option<&DecisionModel>),
         verdict: Verdict,
         started: Instant,
     ) -> Result<(), StatusCode> {
         let elapsed_ms = started.elapsed().as_millis();
         let outcome = verdict.label();
-        let stage = source.map_or("scan", |(_, stage)| stage);
-        let model = source.map(|(model, _)| model);
+        let (stage, model) = source;
         tracing::info!(route, stage, outcome, elapsed_ms, "request review");
         let Some(journal) = journal else {
             return Ok(());
@@ -44,7 +43,11 @@ impl Analytics {
             Verdict::Approval => StatusCode::PRECONDITION_REQUIRED,
             _ => StatusCode::OK,
         };
-        let backend = model.map_or_else(|| "local-pii".into(), DecisionModel::audit_label);
+        let backend = match model {
+            Some(model) => model.audit_label(),
+            None if stage == "credentials" => "local-credentials".into(),
+            None => "local-pii".into(),
+        };
         let backend = if stage.starts_with("specialist.") || stage == "intent" {
             format!("{backend} stage={stage}")
         } else {
@@ -73,10 +76,7 @@ impl Analytics {
             stage: stage.to_string(),
             outcome,
             elapsed_ms,
-            detected: matches!(
-                verdict,
-                Verdict::Flagged | Verdict::Audit | Verdict::Redacted | Verdict::Approval
-            ),
+            detected: verdict.detected(),
             false_positive: false,
         });
         Ok(())
@@ -119,6 +119,13 @@ pub(super) async fn mark(State(app): State<App>, request: Request) -> Response {
             owner(&app, &headers)?;
             let input: Feedback = read_json(request).await?;
             owner(&app, &headers)?;
+            if input.stage == "shadow" {
+                app.decision_settings
+                    .monitor
+                    .mark(&input.request_id, input.false_positive)
+                    .map_err(error)?;
+                return Ok(StatusCode::NO_CONTENT);
+            }
             let mut samples = app
                 .decision_settings
                 .analytics
