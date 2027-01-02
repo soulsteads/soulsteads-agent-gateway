@@ -281,7 +281,7 @@ async function stopGateway(process) {
     await page.unroute('**/v1/browser/access/*');
 
     await nav(page, 'Workload keys');
-    await page.getByLabel(/update/).check();
+    await page.getByRole('checkbox', {name: 'update · approval required', exact: true}).check();
     await page.getByRole('button',{name:'Issue key'}).click();
     const keyField = page.getByLabel('New workload key');
     await keyField.waitFor();
@@ -296,7 +296,7 @@ async function stopGateway(process) {
     const inspectButton = page.getByRole('button',{name:'Inspect'});
     await inspectButton.focus();
     await page.keyboard.press('Enter');
-    await page.getByRole('heading',{name:'Request preview'}).waitFor();
+    await page.getByRole('heading',{name:'Request 1 preview',exact:true}).waitFor();
     assert.equal(await page.evaluate(() => document.activeElement.id), 'detail-title');
     await page.getByLabel('Exact request').filter({hasText:'approval-marker'}).waitFor();
     confirm(page);
