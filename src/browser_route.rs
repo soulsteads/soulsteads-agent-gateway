@@ -74,6 +74,7 @@ pub(crate) async fn execute(
         let issued = crate::mint_grant(
             app,
             Issue {
+                task: None,
                 agent: identity.agent.to_string(),
                 routes: [route.to_owned()].into(),
                 ttl_seconds: 25,

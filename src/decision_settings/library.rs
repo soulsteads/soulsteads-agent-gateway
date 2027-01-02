@@ -21,6 +21,7 @@ struct Policy {
     #[serde(default)]
     block_credentials: bool,
     audience: Option<String>,
+    event: Option<crate::task::Event>,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize, Eq, PartialEq)]
@@ -29,6 +30,7 @@ enum Direction {
     Outbound,
     Inbound,
     Shadow,
+    Intent,
 }
 
 #[derive(Clone, Deserialize, Serialize, Eq, PartialEq)]
@@ -56,6 +58,8 @@ pub(crate) struct Plan {
     class: Option<String>,
     pub(crate) screening: Screening,
     pub(crate) inbound: Screening,
+    pub(crate) intent: Screening,
+    pub(crate) event: Option<crate::task::Event>,
     pub(crate) shadow: Option<(String, Screening)>,
     pub(crate) block_credentials: bool,
     pub(crate) audience: Option<String>,
@@ -69,7 +73,19 @@ impl Plan {
             return Ok(());
         }
         self.ids.push(rule.id.clone());
+        if let Some(event) = rule.event {
+            if self.event.is_some_and(|current| current != event) {
+                return Err("Conflicting task events.");
+            }
+            self.event = Some(event);
+        }
         match rule.direction {
+            Direction::Intent => {
+                self.intent
+                    .questions
+                    .extend(rule.screening.questions.iter().cloned());
+                return self.intent.validate();
+            }
             Direction::Shadow => {
                 if self.shadow.is_some() {
                     return Err("Choose a single shadow candidate per operation.");
@@ -174,11 +190,17 @@ impl Active {
                 return Err("A message policy needs a named audience and at least one question.");
             }
             rule.screening.validate()?;
+            if rule.event.is_some() && rule.direction != Direction::Intent {
+                return Err("Task events require an intent policy.");
+            }
+            if rule.direction == Direction::Intent && rule.screening.pii.is_some() {
+                return Err("Put PII scanning on the outbound policy.");
+            }
             if rule.direction != Direction::Outbound {
                 let screen = &rule.screening;
                 if rule.block_credentials
                     || rule.audience.is_some()
-                    || screen.questions.is_empty() && screen.pii.is_none()
+                    || screen.questions.is_empty() && screen.pii.is_none() && rule.event.is_none()
                 {
                     return Err("Use screening questions or a shadow PII scan for this direction.");
                 }
@@ -255,6 +277,15 @@ impl Active {
                         return Err(
                             "Response review requires a contracted GET or a connected read.",
                         );
+                    }
+                    if let Some(event) = rule.event {
+                        let read = route.method == axum::http::Method::GET
+                            || route.connection_operation.is_some();
+                        if read != (event == crate::task::Event::SensitiveRead) {
+                            return Err(
+                                "Mark a read as sensitive_read and a mutation as export or observe_export.",
+                            );
+                        }
                     }
                     plan.attach(rule)?;
                     self.validate_screening(

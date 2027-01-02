@@ -65,3 +65,33 @@ Select **Compare PII blocks in shadow mode**. This adds a `shadow` policy for on
 A shadow policy accepts a PII scan or questions. Questions require a trusted local Decisions reviewer and an existing live review on the request. A separate client and two background slots isolate candidate checks. Larger bodies, saturation or ineligible traffic show as skipped. A 750 ms deadline or malformed answer yields unavailable. Neither counts as a clear finding. The underlying local model service may still share compute resources. No second provider request or new approval is created.
 
 To promote a candidate, change its direction to `outbound`, set `screening.local_only` if needed and repeat preview, consent and testing. Check the reviewer list carefully. The promoted policy can change where requests go for review.
+
+## Limit a key to an operator task
+
+Attach **Check against assigned task** to the intended operations and apply the policy. In **Workload keys**, choose only the routes required for this task, enter a short purpose under **Operator task** and issue a short-lived key. For the authenticated operator API, supply the same values to `POST /v1/keys`.
+
+```json
+{
+  "agent": "researcher",
+  "routes": ["flight-search"],
+  "ttl_seconds": 300,
+  "task": "Compare flight prices. Do not book a ticket."
+}
+```
+
+Each selected operation must have an intent question or task event. Omit booking from the grant even if the agent usually has that permission. The purpose is immutable for this key, limited to 1024 bytes and kept in memory. The key ID identifies the task. Inventory shows its task status without the purpose. Revoke it using the normal key controls. A policy revision invalidates the task. Restart, revocation and expiry end the grant. An agent cannot assign its own task. Workload-issued and temporary browser keys cannot run task-required operations.
+
+Only the trusted local Decisions model sees task text, the operation name and the screened proposal. Separate outbound model review can still see the proposal. Use a fixed local-only route when the proposal must stay private. Scope enforcement comes first. A clear result never grants additional operations.
+
+### Watch a read followed by a transfer
+
+Add the following two definitions to the library, binding the first to a sensitive read and the second to a transfer. Start with `observe_export` to journal a finding. Change to `export` to require one-use approval for transfers after a successful sensitive read. Issue a new task key after applying changes.
+
+```json
+[
+  {"id":"read-contacts","direction":"intent","event":"sensitive_read"},
+  {"id":"export-report","direction":"intent","event":"observe_export"}
+]
+```
+
+The sequence rule remembers only whether the gateway released a successful sensitive read during this grant. It does not prove a transfer contains that data. Event-only rules do not need a model. Calls using one task key are serialized by rejecting overlapping requests with 409. Separate keys are separate tasks. Do not give a workload concurrent independent grants if it must stay within a single task.

@@ -505,7 +505,8 @@ fn changes<'a>(
             || entry.route_review.is_some()
             || screening_after.is_some_and(|p| !p.questions.is_empty());
         let content = plan_after.is_some_and(|p| {
-            !p.inbound.questions.is_empty()
+            !p.intent.questions.is_empty()
+                || !p.inbound.questions.is_empty()
                 || p.shadow
                     .as_ref()
                     .is_some_and(|(_, s)| !s.questions.is_empty())
