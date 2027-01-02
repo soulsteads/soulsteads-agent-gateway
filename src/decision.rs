@@ -1,4 +1,7 @@
 mod api;
+mod screening;
+use screening::{Action, Question};
+pub(crate) use screening::{PiiAction, Screening, scan};
 
 use reqwest::{
     Url,
@@ -42,6 +45,10 @@ pub(crate) struct ModelConfig {
     semantic_router: Option<RouterConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     threshold_percent: Option<u8>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    thresholds: HashMap<Risk, u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) local_first: Option<Box<ModelConfig>>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -54,6 +61,7 @@ struct RouterConfig {
 pub(crate) struct Bindings {
     router: Option<RouterCredential>,
     api: Option<api::Binding>,
+    local: Option<api::Binding>,
 }
 
 impl Bindings {
@@ -62,7 +70,8 @@ impl Bindings {
     ) -> Result<Self, &'static str> {
         Ok(Self {
             router: RouterCredential::from_environment(get)?,
-            api: api::Binding::from_environment(get)?,
+            api: api::Binding::from_environment(get, "GATEWAY_DECISION_API")?,
+            local: api::Binding::from_environment(get, "GATEWAY_DECISION_LOCAL")?,
         })
     }
 }
@@ -140,6 +149,8 @@ pub(crate) enum Risk {
 struct Decision {
     risks: HashSet<Risk>,
     uncertain: bool,
+    #[serde(skip)]
+    matched: Option<Action>,
 }
 
 #[derive(Deserialize)]
@@ -162,8 +173,11 @@ struct Message {
     refusal: Option<Value>,
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Verdict {
+    Approval,
+    Audit,
+    Redacted,
     Clear,
     Flagged,
     Uncertain,
@@ -173,6 +187,9 @@ pub(crate) enum Verdict {
 impl Verdict {
     pub(crate) fn label(&self) -> &'static str {
         match self {
+            Self::Approval => "approval",
+            Self::Audit => "audit",
+            Self::Redacted => "redacted",
             Self::Clear => "clear",
             Self::Flagged => "flagged",
             Self::Uncertain => "uncertain",
@@ -304,11 +321,17 @@ pub(crate) struct DecisionModel {
     backend: Backend,
     client: reqwest::Client,
     slots: Semaphore,
+    pub(crate) local: bool,
+    thresholds: HashMap<Risk, u8>,
 }
 
 impl DecisionModel {
     pub(crate) fn new(config: ModelConfig, bindings: &Bindings) -> Result<Self, &'static str> {
         let mut client = reqwest::Client::builder();
+        let mut local = true;
+        if config.local_first.is_some() {
+            return Err("Only one local review stage is supported.");
+        }
         let (url, backend) = if let Some(router) = config.semantic_router {
             router.validate()?;
             let url = loopback_url(&config.endpoint, "/api/v1/routing/preview")?;
@@ -342,10 +365,22 @@ impl DecisionModel {
                 _ => return Err("unsupported decision API path"),
             };
             let url = if parsed.scheme() == "https" {
-                client = bindings
-                    .api
+                let private = bindings
+                    .local
                     .as_ref()
-                    .ok_or("configure GATEWAY_DECISION_API_ENDPOINT to allow network review")?
+                    .filter(|b| b.matches(&config.endpoint));
+                local = private.is_some();
+                if local
+                    && bindings
+                        .api
+                        .as_ref()
+                        .is_some_and(|b| b.matches(&config.endpoint))
+                {
+                    return Err("Use separate local and external classifier bindings.");
+                }
+                client = private
+                    .or(bindings.api.as_ref())
+                    .ok_or("configure a server binding to allow network review")?
                     .configure(&config.endpoint, client)?;
                 parsed
             } else {
@@ -353,7 +388,12 @@ impl DecisionModel {
             };
             (url, backend)
         };
-        if config.threshold_percent.is_some() && !matches!(backend, Backend::Decisions { .. }) {
+        if config.thresholds.values().any(|v| !(1..=100).contains(v)) {
+            return Err("Risk thresholds must be whole percentages from 1 to 100.");
+        }
+        if (config.threshold_percent.is_some() || !config.thresholds.is_empty())
+            && !matches!(backend, Backend::Decisions { .. })
+        {
             return Err("threshold_percent requires a Decisions endpoint");
         }
         if !valid_model_name(&config.model) {
@@ -375,7 +415,21 @@ impl DecisionModel {
             backend,
             client,
             slots: Semaphore::new(MAX_REVIEWS),
+            local,
+            thresholds: config.thresholds,
         })
+    }
+
+    pub(crate) fn supports_questions(&self) -> bool {
+        matches!(self.backend, Backend::Decisions { .. })
+    }
+
+    pub(crate) fn supports_local_first(&self) -> bool {
+        self.local && !matches!(self.backend, Backend::SemanticRouter { .. })
+    }
+
+    pub(crate) fn target(&self) -> (&str, &str) {
+        (self.endpoint.as_str(), &self.model)
     }
 
     pub(crate) fn audit_label(&self) -> String {
@@ -401,11 +455,15 @@ impl DecisionModel {
         method: &str,
         destination: &Url,
         body: Option<&str>,
+        questions: &[Question],
     ) -> Verdict {
         let Ok(_permit) = self.slots.try_acquire() else {
             return Verdict::Unavailable;
         };
-        let Some(decision) = self.classify(route, method, destination, body).await else {
+        let Some(decision) = self
+            .classify(route, method, destination, body, questions)
+            .await
+        else {
             return Verdict::Unavailable;
         };
         if decision.uncertain {
@@ -417,7 +475,12 @@ impl DecisionModel {
         {
             Verdict::Flagged
         } else {
-            Verdict::Clear
+            match decision.matched {
+                Some(Action::Block) => Verdict::Flagged,
+                Some(Action::Approval) => Verdict::Approval,
+                Some(Action::Audit) => Verdict::Audit,
+                None => Verdict::Clear,
+            }
         }
     }
 
@@ -427,13 +490,14 @@ impl DecisionModel {
         method: &str,
         destination: &Url,
         body: Option<&str>,
+        questions: &[Question],
     ) -> Option<Decision> {
         // Serialize the exact validated JSON text as a string. Re-parsing and re-serializing
         // the JSON for the model alone could hide duplicate object fields that still go upstream.
         let proposed = json!({"route":route, "method":method, "destination":destination.as_str(), "body":body});
         let request = self.client.post(self.endpoint.clone());
         let (request, payload) = match &self.backend {
-            Backend::Decisions { .. } => (request, api::payload(&self.model, &proposed)),
+            Backend::Decisions { .. } => (request, api::payload(&self.model, &proposed, questions)),
             Backend::OpenAi { disable_thinking } => {
                 let mut payload = json!({
                     "model": self.model,
@@ -475,7 +539,7 @@ impl DecisionModel {
         }
         match &self.backend {
             Backend::Decisions { threshold_percent } => {
-                return api::result(&data, *threshold_percent);
+                return api::result(&data, *threshold_percent, &self.thresholds, questions);
             }
             Backend::SemanticRouter { config, .. } => return config.result(&self.model, &data),
             Backend::OpenAi { .. } => {}
@@ -587,6 +651,7 @@ mod tests {
         let bindings = Bindings {
             router: Some(RouterCredential::new(endpoint, "synthetic-router-secret").unwrap()),
             api: None,
+            local: None,
         };
         let config = json!({
             "model":"route/decide","endpoint":endpoint,

@@ -264,7 +264,7 @@ For an additional veto on a single automatically executed operation, set `agent_
 }
 ```
 
-The selected route must belong to the agent and qualify for automatic execution. Give mutations both request and response contracts. When both review entries apply, the gateway makes one model call and blocks the union of the categories configured for the route and the agent. The route-level veto also applies to other agents and to approved requests. The operator console shows effective review for each operation.
+The selected route must belong to the agent and qualify for automatic execution. Give mutations both request and response contracts. When both review entries apply, the gateway makes one call per review stage and blocks the union of the categories configured for the route and the agent. The route-level veto also applies to other agents and to approved requests. The operator console shows effective review for each operation.
 
 For a model server that accepts Qwen's chat template option, set `"disable_thinking":true` in `decision_model` to request a direct JSON verdict within the completion limit. Run `scripts/local-model-smoke.sh` to check this path against `qwen38` on `http://127.0.0.1:8000/v1`. The smoke test runs through the automatic gateway route and confirms that only the benign synthetic request reaches a disposable upstream. Override the model name or full chat-completions endpoint with `GATEWAY_LOCAL_DECISION_MODEL_NAME` or `GATEWAY_LOCAL_DECISION_MODEL_ENDPOINT`.
 
@@ -273,37 +273,22 @@ For a model server that accepts Qwen's chat template option, set `"disable_think
 
 ### Block PII with the Decisions API
 
-**Choose who can see the data first.** The classifier receives the route, method, fixed destination and full validated JSON body before Gateway decides whether to send it to the destination. A hosted classifier sees any personal data in that input. If the data must stay on your network, run a trusted classifier there and disable prompt retention and external forwarding. Gateway keeps workload and upstream credentials out of the review and logs the verdict without the input or response text.
+**Choose who can see the data first.** Each reviewer receives the route, method, fixed destination and validated JSON body, including any personal information left after local screening. A hosted reviewer sees that data even when it blocks the send. Gateway keeps workload and upstream credentials out of the review and logs verdicts without the input or response text.
 
-For a classifier on another machine, set the exact HTTPS endpoint in the Gateway service environment. For example, a private model server with a private certificate authority could use these settings.
+For a local check without a model, add `"screening": {"pii": "block"}` to a route. Send a synthetic email address in a field the route accepts. Expect HTTP 403 before any model or destination call. Omit screening to keep existing behavior. File screening applies to all agents on that route and cannot be overridden in [Decision models](operator-console.md#decision-models).
+
+### Choose trusted reviewers
+
+For a private HTTPS classifier and an optional OpenAI second opinion, configure the Gateway service environment and restart it.
 
 ```sh
-export GATEWAY_DECISION_API_ENDPOINT=https://review.example.net/v1/decisions
-export GATEWAY_DECISION_API_CA_FILE=/etc/soulsteads/review-ca.pem
+export GATEWAY_DECISION_LOCAL_ENDPOINT=https://review.example.net/v1/decisions
+export GATEWAY_DECISION_LOCAL_CA_FILE=/etc/soulsteads/review-ca.pem
+export GATEWAY_DECISION_API_ENDPOINT=https://api.openai.com/v1/decisions
+export GATEWAY_DECISION_API_KEY_FILE=/etc/soulsteads/openai-key
 ```
 
-Set the same URL and the server's model ID in your initial Gateway configuration. This example screens every agent using the route, including requests that received human approval.
-
-```json
-{
-  "decision_model": {
-    "endpoint": "https://review.example.net/v1/decisions",
-    "model": "local-review",
-    "threshold_percent": 50,
-    "timeout_ms": 3000
-  },
-  "routes": {
-    "send-message": {
-      "method": "POST",
-      "url": "https://api.example.com/v1/messages",
-      "review": { "deny_on": ["pii"] }
-    }
-  },
-  "agents": { "support-agent": ["send-message"] }
-}
-```
-
-For an existing operator database, edit the active model in [Decision models](operator-console.md#decision-models). Gateway reads the file model only for the initial revision. One classifier serves all reviewed operations. Changing it changes where all reviewed bodies go.
+The `LOCAL` binding is an operator declaration of trust. Gateway does not check network ownership or what the service does with the data. Verify isolation and disable retention and external forwarding. Loopback reviewers also count as local. The existing `API` binding counts as external, even for a private hostname. Each binding accepts one exact HTTPS URL. Use separate endpoints, lowercase hostnames and no default port, credentials, query or fragment. Set the corresponding `_KEY_FILE` or `_KEY` if required. Omit `_CA_FILE` for publicly trusted certificates. Keys stay out of the console and history. Gateway sends each key only to its bound endpoint and never follows redirects.
 
 | Classifier | Endpoint | Model and authentication |
 | --- | --- | --- |
@@ -312,11 +297,67 @@ For an existing operator database, edit the active model in [Decision models](op
 | [OpenAI](https://developers.openai.com/api/docs/guides/decisions) | `https://api.openai.com/v1/decisions` | `gpt-6-luna`, bearer key |
 | [Azure OpenAI](https://learn.microsoft.com/azure/foundry/openai/how-to/decisions) | `https://your-resource.openai.azure.com/openai/v1/decisions` | Your deployment name, `api-key` header |
 
-For a keyed service, set `GATEWAY_DECISION_API_KEY_FILE` to a protected file containing the key or use `GATEWAY_DECISION_API_KEY`. Choose one source. Omit `GATEWAY_DECISION_API_CA_FILE` for publicly trusted certificates. Restart Gateway after changing these server settings. Only one HTTPS URL can be bound at a time. Use a lowercase hostname, omit the default port and leave credentials, query and fragment out of the URL. The key stays out of console settings and history. Gateway sends it only to the bound endpoint and never follows redirects.
+A local JSON-mode Chat Completions server can use `/v1/chat/completions` on loopback or bound HTTPS. Omit thresholds and custom questions for that protocol. Plain HTTP requires an explicit port on `127.0.0.1` or `[::1]` and needs no server binding. In Docker this is the container's own network namespace.
 
-A local server that only supports JSON-mode Chat Completions can use `/v1/chat/completions` on loopback or bound HTTPS. Omit `threshold_percent` for that protocol. Plain HTTP requires an explicit port on `127.0.0.1` or `[::1]` and needs no server binding. In Docker this is the container's own network namespace.
+### Configure local and hosted review
 
-Gateway sends one POST with four named predicate questions in order, `destructive`, `pii`, `confidential` and `uncertain`. A selected risk blocks dispatch at or above `threshold_percent` (integer 1–100, default 50). Uncertainty always blocks at 50% or above. Missing, refused, mismatched or invalid answers stop dispatch with `503`. Run the synthetic test and check representative, non-sensitive examples before choosing a threshold. A passing test cannot guarantee detection of every instance of PII.
+In this initial configuration, both routes run a local scan and private Decisions review. Only `send-message` can continue to OpenAI. For a single private reviewer, move the contents of `local_first` to `decision_model` in place of the external model and omit the external binding. For an existing operator database, edit the active model in the console.
+
+```json
+{
+  "decision_model": {
+    "endpoint": "https://api.openai.com/v1/decisions",
+    "model": "gpt-6-luna",
+    "threshold_percent": 50,
+    "thresholds": { "pii": 30 },
+    "local_first": {
+      "endpoint": "https://review.example.net/v1/decisions",
+      "model": "local-review"
+    }
+  },
+  "routes": {
+    "send-message": {
+      "method": "POST",
+      "url": "https://api.example.com/v1/messages",
+      "review": { "deny_on": ["pii"] },
+      "screening": { "pii": "block" }
+    },
+    "send-report": {
+      "method": "POST",
+      "url": "https://api.example.com/v1/reports",
+      "review": { "deny_on": ["pii"] },
+      "screening": {
+        "local_only": true,
+        "pii": "block",
+        "questions": [{
+          "name": "embargo",
+          "instructions": "Does the report contain an unreleased announcement?",
+          "threshold_percent": 40,
+          "action": "approval"
+        }]
+      }
+    }
+  },
+  "agents": { "support-agent": ["send-message", "send-report"] }
+}
+```
+
+`local_only` restricts classifier access. It neither enables review by itself nor changes the destination. Gateway rejects a reviewed local-only route without a trusted classifier. On two-stage requests, a local PII flag always stops external review. Other configured vetoes apply at both stages. Failure or uncertainty at either stage stops dispatch. There is no fallback to the external reviewer.
+
+### Choose what happens on a match
+
+The optional local scan checks JSON keys and values for email addresses, groups of nine or more digits such as phone and payment numbers, and fields such as `ssn`, `tax_id`, `passport`, `iban` and `cvv`. It can miss personal information and flag ordinary order IDs. Screened bodies are limited to 16 KiB.
+
+| Action | Effect |
+| --- | --- |
+| `block` | Return 403 without proceeding to the next stage. |
+| `redact` | Local scan only. Replace each matching scalar in full with the string `[REDACTED]` before model review and dispatch. Block sensitive keys and nested identifier fields. Reject with 422 if the edited body fails the request contract. |
+| `approval` | Require a one-use approval for the exact input and screening revision. A 428 response starts the usual approval flow. The approver can see the body. Approved data can reach reviewers and the destination. |
+| `audit` | Record the detection and continue through the remaining checks with the value intact. |
+
+Each Decisions stage asks about `destructive`, `pii`, `confidential` and `uncertain` in order. Overrides in `thresholds` replace `threshold_percent` (default 50) for individual risks. Thresholds are inclusive whole percentages from 1 to 100. Uncertainty always blocks at 50% or above. Missing, refused, mismatched or invalid answers stop dispatch with 503.
+
+Custom questions enable review for every agent using the route. Only the route's final Decisions reviewer receives them, so a hosted service may already have seen the data when a question triggers approval or a block. Use up to 12 unique names of 1–64 lowercase letters, digits, hyphens or underscores. Avoid the four built-in names. Keep instructions within 512 bytes and exclude sensitive examples. A block takes priority over approval, then audit. No action overrides a mandatory approval or veto. Test with representative synthetic data before rollout.
 
 ## Verify network isolation
 

@@ -434,3 +434,11 @@ main.wrap:has(#callback-status) {
   .browser-counts { gap: .35rem; }
   .browser-counts > div { padding: .55rem; overflow-wrap: anywhere; }
 }
+
+.decision-fields { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,10rem),1fr)); gap: .75rem; }
+.decision-fields input, .decision-fields select, #decision-screening select,
+#decision-screening input[name=instructions] { width: 100%; min-width: 0; }
+#decision-config fieldset, #decision-screening, #decision-screening fieldset { min-width: 0; margin-block: .8rem; }
+#decision-confirmation { padding: 1rem; margin-block: .8rem; }
+#decision-confirmation p, #decision-impact .subline { overflow-wrap: anywhere; }
+#decision-confirmation p { margin-top: 0; }

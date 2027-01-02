@@ -124,19 +124,23 @@ Owners can open **Decision models** to choose a classifier and configure model v
 
 To screen an automatic operation for PII, enable **Use a decision model** and select **Decisions API**. Enter the endpoint, model ID (deployment name for Azure) and a timeout between 100 and 5,000 milliseconds. Select the agent and check **Personal information** for the operation. The default threshold blocks a PII probability of 50% or higher. Lower it to block more requests. For all agents and approved requests, put `"review": {"deny_on": ["pii"]}` on the route.
 
-**The classifier receives the full body, including any PII.** Use a trusted local service if data must stay on your network. An HTTPS service requires a [server-side endpoint binding](gateway-reference.md#block-pii-with-the-decisions-api). The active classifier applies to all reviewed operations.
+**Each classifier sees the validated body, including any personal information left after redaction.** Configure [server-side endpoint bindings](gateway-reference.md#choose-trusted-reviewers) before selecting an HTTPS reviewer. To use both a private model and a hosted reviewer, enter the hosted reviewer in the draft, select **Check locally before external review** and enter the private model. Leave a risk threshold blank to use the stage default.
 
 For a local Chat Completions server, choose **OpenAI-compatible Chat Completions**. For example, use `http://127.0.0.1:8000/v1/chat/completions` with model `qwen38` and **Disable thinking for compatible models** enabled.
 
-Use the decision model workflow in this order:
+Under **Route screening**, choose a route. These settings apply to all agents, including approved requests. File-defined controls are read-only. Use **Local classifiers only** to keep that route off the hosted reviewer. **Local PII scan** works even without a model. Choose [what happens on a match](gateway-reference.md#choose-what-happens-on-a-match). Only the local scan can redact values. Each custom question requires a Decisions reviewer and sends its instructions to that route's final reviewer.
 
-1. Select **Preview changes**.
-2. Select **Run synthetic test**. Check the four verdicts for the public status read and the three veto categories. The test contacts only the candidate classifier.
-3. Select **Apply settings** only after the exact draft passes when a model is enabled.
+1. Select **Preview changes**. Check the affected agent operations and the model endpoints that could receive their bodies. Confirm the change when prompted.
+2. Select **Run synthetic test** when using a model. Check the public read and three built-in veto tests for each stage. These probes contact the candidate classifiers with synthetic inputs. Test custom questions and redaction separately with non-sensitive examples.
+3. Select **Apply settings**. If you edit the draft, preview and test it again.
+
+Open **Review activity** to see detection rate, mean latency and recent outcomes. Each scan and model call counts separately. Owners can mark or unmark a detection as a false positive. These annotations have no effect on enforcement. The window holds the latest 200 journaled checks in memory, resets on restart and excludes request bodies, answers and matching values.
 
 Changes apply to already-issued keys. If a revision changes after review begins but before dispatch, the request must be retried. The audit log records the revision and backend identity used for each verdict.
 
 The operator database stores the initial file settings as revision 0 and persists each applied revision. **Revision history** loads earlier settings as a rollback draft. Preview and retest the draft, then apply it as a new revision. The owner endpoints are `GET/PUT /v1/decision-model`, `POST /v1/decision-model/preview`, `POST /v1/decision-model/test`, `GET /v1/decision-model/history[/{revision}]`, and `POST /v1/decision-model/rollback/{revision}`. Rollback takes `{"expected_revision": <active revision>}`.
+
+In the settings document, `route_screening` maps editable route names to screening rules. When preview returns a `consent_token`, send it in `Gateway-Review-Consent` on apply or rollback. Only the latest issued token is valid, for ten minutes, for the same owner, draft and revision. A missing or stale confirmation returns 412. For activity use `GET /v1/decision-model/analytics`. To update a detection use `PUT` on the same path with its `request_id`, `stage` and a boolean `false_positive`.
 
 ### Semantic Router preview
 

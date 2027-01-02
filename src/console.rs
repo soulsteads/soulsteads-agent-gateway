@@ -24,6 +24,9 @@ struct RouteSummary<'a> {
     approval_required: bool,
     consequential: Option<&'a crate::governance::Consequential>,
     model_review: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pii_scan: Option<crate::decision::PiiAction>,
+    local_only: bool,
     request_plugins: Vec<&'a str>,
     response_plugins: Vec<&'a str>,
     request_contract: bool,
@@ -97,7 +100,14 @@ async fn inventory(State(app): State<App>, headers: HeaderMap) -> Response {
                 domain_allowed: route.domain_allowed,
                 approval_required: route.approval_required,
                 consequential: route.consequential.as_ref(),
-                model_review: route.review.is_some(),
+                model_review: route.review.is_some()
+                    || decision
+                        .screening(name, route)
+                        .is_some_and(|s| !s.questions.is_empty()),
+                pii_scan: decision.screening(name, route).and_then(|s| s.pii),
+                local_only: decision
+                    .screening(name, route)
+                    .is_some_and(|s| s.local_only),
                 request_plugins: route.plugins.request.iter().map(|p| p.name()).collect(),
                 response_plugins: route.plugins.response.iter().map(|p| p.name()).collect(),
                 request_contract: route.data_policy.request.is_some()
@@ -139,10 +149,13 @@ async fn inventory(State(app): State<App>, headers: HeaderMap) -> Response {
                     .iter()
                     .filter(|(route, mode)| {
                         **mode != super::policy::Mode::Deny
-                            && app
-                                .review_policies(&decision, name, route, **mode)
-                                .iter()
-                                .any(Option::is_some)
+                            && (decision
+                                .screening(route, &app.routes[**route])
+                                .is_some_and(|s| !s.questions.is_empty())
+                                || app
+                                    .review_policies(&decision, name, route, **mode)
+                                    .iter()
+                                    .any(Option::is_some))
                     })
                     .map(|(&route, _)| route)
                     .collect();

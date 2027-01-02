@@ -1,0 +1,410 @@
+use super::*;
+use crate::provider_tests::serve_tls_fixture;
+
+const BASE: &str = "/v1/decision-model";
+const ANALYTICS: &str = "/v1/decision-model/analytics";
+
+fn standalone() -> Value {
+    let mut cfg = config(
+        "unused",
+        "http://127.0.0.1:1/v1/chat/completions",
+        500,
+        false,
+    );
+    cfg.as_object_mut().unwrap().remove("decision_model");
+    cfg.as_object_mut().unwrap().remove("agent_reviews");
+    cfg["routes"]["action"]
+        .as_object_mut()
+        .unwrap()
+        .remove("review");
+    cfg
+}
+
+#[tokio::test]
+async fn local_scan_runs_without_a_model_and_approval_is_exact_and_single_use() {
+    let mut cfg = standalone();
+    cfg["routes"]["action"]["screening"] = json!({"pii":"approval"});
+    cfg["routes"]["other"]["screening"] = json!({"pii":"audit"});
+    let (app, upstream, task) = gateway_app(cfg, |_| None).await;
+    let (admin, agent) = routers(app);
+    let (key, _) = issue(&admin, "reviewed-agent", &["action", "other"], 90).await;
+    let data = json!({"action":PII});
+    let res = request(
+        &agent,
+        "POST",
+        "/v1/proxy/action",
+        Some(&key),
+        Some(&data.to_string()),
+    )
+    .await;
+    assert_eq!(res.status(), 428);
+    assert_eq!(upstream.load(Ordering::Relaxed), 0);
+    let pending: Value =
+        serde_json::from_slice(&to_bytes(res.into_body(), 512).await.unwrap()).unwrap();
+    let id = pending["approval_id"].as_str().unwrap();
+    assert_eq!(
+        request(
+            &admin,
+            "POST",
+            &format!("/v1/approvals/{id}"),
+            Some(ADMIN),
+            None
+        )
+        .await
+        .status(),
+        204
+    );
+    for (input, status) in [(SAFE, 403), (PII, 200), (PII, 403)] {
+        let req = Request::builder()
+            .method("POST")
+            .uri("/v1/proxy/action")
+            .header(header::AUTHORIZATION, format!("Bearer {key}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("gateway-approval", id)
+            .body(Body::from(json!({"action":input}).to_string()))
+            .unwrap();
+        assert_eq!(agent.clone().oneshot(req).await.unwrap().status(), status);
+    }
+    assert_eq!(run(&agent, &key, "other", data).await, 200);
+    assert_eq!(upstream.load(Ordering::Relaxed), 2);
+    task.abort();
+}
+
+#[tokio::test]
+async fn redaction_is_visible_to_both_review_and_destination_and_rechecks_contracts() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen = calls.clone();
+    let classifier = Router::new().route(
+        "/v1/decisions",
+        post(move |Json(data): Json<Value>| async move {
+            let proposed: Value = serde_json::from_str(data["input"].as_str().unwrap()).unwrap();
+            assert_eq!(proposed["body"], r#"{"action":"[REDACTED]"}"#);
+            assert!(!data.to_string().contains("alex@"));
+            assert_eq!(seen.fetch_add(1, Ordering::Relaxed), 0);
+            let answers: Vec<_> = data["questions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|q| json!({"name":q["name"],"type":"predicate","probability":0.0}))
+                .collect();
+            Json(json!({"answers":answers}))
+        }),
+    );
+    let (addr, pem, model) = serve_tls_fixture(classifier).await;
+    let endpoint = format!("https://localhost:{}/v1/decisions", addr.port());
+    let dir = tempfile::tempdir().unwrap();
+    let ca = dir.path().join("ca.pem");
+    std::fs::write(&ca, pem).unwrap();
+    for (action, permit, status) in [
+        ("block", false, 403),
+        ("redact", false, 422),
+        ("redact", true, 200),
+    ] {
+        let mut cfg = config("review", &endpoint, 2000, false);
+        cfg["routes"]["action"]["screening"] = json!({"pii":action});
+        if permit {
+            cfg["routes"]["action"]["data_policy"]["request"]["action"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!("[REDACTED]"));
+        }
+        let (mut app, _, task) = gateway_app(cfg, |name| match name {
+            "GATEWAY_DECISION_API_ENDPOINT" => Some(endpoint.clone()),
+            "GATEWAY_DECISION_API_CA_FILE" => Some(ca.to_str().unwrap().into()),
+            _ => None,
+        })
+        .await;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        Arc::get_mut(&mut app.routes)
+            .unwrap()
+            .get_mut("action")
+            .unwrap()
+            .url = format!("http://{addr}/").parse().unwrap();
+        let count = calls.clone();
+        let upstream = Router::new().route(
+            "/",
+            post(move |body: String| async move {
+                assert_eq!(body, r#"{"action":"[REDACTED]"}"#);
+                assert_eq!(count.fetch_add(1, Ordering::Relaxed), 1);
+                Json(json!({"ok":true}))
+            }),
+        );
+        let dispatch = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
+        let (admin, agent) = routers(app);
+        let (key, _) = issue(&admin, "reviewed-agent", &["action"], 90).await;
+        assert_eq!(
+            run(&agent, &key, "action", json!({"action":PII})).await,
+            status
+        );
+        assert_eq!(calls.load(Ordering::Relaxed), if permit { 2 } else { 0 });
+        task.abort();
+        dispatch.abort();
+    }
+    model.abort();
+}
+
+#[tokio::test]
+async fn local_only_and_first_stage_veto_never_contact_external_classifier() {
+    let local = Arc::new(AtomicUsize::new(0));
+    let external = Arc::new(AtomicUsize::new(0));
+    let service = |count: Arc<AtomicUsize>, private: bool| {
+        Router::new().route(
+            "/v1/decisions",
+            post(
+                move |headers: HeaderMap, Json(data): Json<Value>| async move {
+                    count.fetch_add(1, Ordering::Relaxed);
+                    assert_eq!(
+                        headers[header::AUTHORIZATION],
+                        if private {
+                            "Bearer local-key"
+                        } else {
+                            "Bearer external-key"
+                        }
+                    );
+                    let input = data["input"].as_str().unwrap();
+                    if !private {
+                        assert!(!input.contains("alex@"));
+                    }
+                    let answers: Vec<_> = data["questions"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|q| {
+                            let score = match q["name"].as_str().unwrap() {
+                                "pii" if input.contains("alex@") => 0.9,
+                                "release" if input.contains(CONFIDENTIAL) => 0.3,
+                                _ => 0.0,
+                            };
+                            json!({"name":q["name"],"type":"predicate","probability":score})
+                        })
+                        .collect();
+                    Json(json!({"answers":answers}))
+                },
+            ),
+        )
+    };
+    let (first, cert1, task1) = serve_tls_fixture(service(local.clone(), true)).await;
+    let (last, cert2, task2) = serve_tls_fixture(service(external.clone(), false)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let ca1 = dir.path().join("one.pem");
+    let ca2 = dir.path().join("two.pem");
+    std::fs::write(&ca1, cert1).unwrap();
+    std::fs::write(&ca2, cert2).unwrap();
+    let private = format!("https://localhost:{}/v1/decisions", first.port());
+    let hosted = format!("https://localhost:{}/v1/decisions", last.port());
+    let secrets = |name: &str| match name {
+        "GATEWAY_DECISION_LOCAL_ENDPOINT" => Some(private.clone()),
+        "GATEWAY_DECISION_LOCAL_KEY" => Some("local-key".into()),
+        "GATEWAY_DECISION_LOCAL_CA_FILE" => Some(ca1.to_str().unwrap().into()),
+        "GATEWAY_DECISION_API_ENDPOINT" => Some(hosted.clone()),
+        "GATEWAY_DECISION_API_KEY" => Some("external-key".into()),
+        "GATEWAY_DECISION_API_CA_FILE" => Some(ca2.to_str().unwrap().into()),
+        "GATEWAY_UPSTREAM_FIXTURE" => Some(UPSTREAM_KEY.into()),
+        _ => None,
+    };
+    let mut cfg = config("hosted", &hosted, 2000, false);
+    cfg["routes"]["other"]["screening"] = json!({"local_only":true,"questions":[
+        {"name":"release","instructions":"Is this an embargoed release?","threshold_percent":30,"action":"block"}]});
+    assert!(
+        App::new(
+            serde_json::from_value(cfg.clone()).unwrap(),
+            ADMIN.as_bytes(),
+            secrets
+        )
+        .is_err()
+    );
+    cfg["decision_model"]["local_first"] = json!({"endpoint":private,"model":"private"});
+    let (app, upstream, task) = gateway_app(cfg, secrets).await;
+    let (admin, agent) = routers(app);
+    let (key, _) = issue(&admin, "reviewed-agent", &["action", "other"], 90).await;
+    for (route, input, status) in [
+        ("action", PII, 403),
+        ("other", CONFIDENTIAL, 403),
+        ("other", SAFE, 200),
+    ] {
+        assert_eq!(
+            run(&agent, &key, route, json!({"action":input})).await,
+            status
+        );
+        assert_eq!(external.load(Ordering::Relaxed), 0);
+    }
+    assert_eq!(
+        run(&agent, &key, "action", json!({"action":SAFE})).await,
+        200
+    );
+    assert_eq!(local.load(Ordering::Relaxed), 4);
+    assert_eq!(external.load(Ordering::Relaxed), 1);
+    task1.abort();
+    let _ = task1.await;
+    assert_eq!(
+        run(&agent, &key, "action", json!({"action":SAFE})).await,
+        503
+    );
+    assert_eq!(external.load(Ordering::Relaxed), 1);
+    assert_eq!(upstream.load(Ordering::Relaxed), 2);
+    task2.abort();
+    task.abort();
+}
+
+#[tokio::test]
+async fn owner_consent_is_draft_bound_and_feedback_never_changes_policy() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("operators.sqlite");
+    let (app, calls, task) = gateway_app(standalone(), |_| None).await;
+    let (admin, agent) = routers(app.enable_accounts(&db).unwrap());
+    let owner = managed_owner(&admin).await;
+    let key = managed_key(&admin, &owner, "action").await;
+    let (_, state) = admin_json(&admin, "GET", BASE, &owner, None).await;
+    let mut draft = state["settings"].clone();
+    draft["route_screening"]["action"] = json!({"pii":"block"});
+    let (status, preview) = admin_json(
+        &admin,
+        "POST",
+        &format!("{BASE}/preview"),
+        &owner,
+        Some(draft.clone()),
+    )
+    .await;
+    assert_eq!(status, 200, "{preview}");
+    assert_eq!(preview["operations"].as_array().unwrap().len(), 2);
+    assert_eq!(preview["operations"][0]["reviewers"], json!([]));
+    let token = preview["consent_token"].as_str().unwrap();
+    let apply = |doc: Value| {
+        admin.clone().oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri(BASE)
+                .header(header::AUTHORIZATION, format!("Bearer {owner}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("gateway-review-consent", token)
+                .body(Body::from(doc.to_string()))
+                .unwrap(),
+        )
+    };
+    assert_eq!(
+        admin_json(&admin, "PUT", BASE, &owner, Some(draft.clone()))
+            .await
+            .0,
+        412
+    );
+    let mut different = draft.clone();
+    different["route_screening"]["action"]["pii"] = json!("audit");
+    assert_eq!(apply(different).await.unwrap().status(), 412);
+    assert_eq!(apply(draft.clone()).await.unwrap().status(), 200);
+    assert_eq!(apply(draft).await.unwrap().status(), 409);
+    assert_eq!(
+        admin_json(
+            &admin,
+            "POST",
+            &format!("{BASE}/rollback/0"),
+            &owner,
+            Some(json!({"expected_revision":1}))
+        )
+        .await
+        .0,
+        412
+    );
+    assert_eq!(
+        run(&agent, &key, "action", json!({"action":PII})).await,
+        403
+    );
+    assert_eq!(
+        admin_json(&admin, "GET", ANALYTICS, ADMIN, None).await.0,
+        401
+    );
+    let (status, stats) = admin_json(&admin, "GET", ANALYTICS, &owner, None).await;
+    assert_eq!(status, 200);
+    assert_eq!(stats["detections"], 1);
+    assert!(!stats.to_string().contains("alex@"));
+    let feedback = json!({"request_id":stats["samples"][0]["request_id"],"stage":"scan","false_positive":true});
+    assert_eq!(
+        request(
+            &admin,
+            "PUT",
+            ANALYTICS,
+            Some(&owner),
+            Some(&feedback.to_string())
+        )
+        .await
+        .status(),
+        204
+    );
+    assert_eq!(
+        admin_json(&admin, "GET", ANALYTICS, &owner, None).await.1["false_positives"],
+        1
+    );
+    assert_eq!(
+        run(&agent, &key, "action", json!({"action":PII})).await,
+        403
+    );
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+    drop(admin);
+    drop(agent);
+    let (restarted, _, second) = gateway_app(standalone(), |_| None).await;
+    let restarted = restarted.enable_accounts(&db).unwrap();
+    let active = restarted.decision_settings.snapshot().unwrap();
+    assert!(
+        active
+            .screening("action", &restarted.routes["action"])
+            .unwrap()
+            .pii
+            .is_some()
+    );
+    second.abort();
+    task.abort();
+}
+
+#[tokio::test]
+async fn reviewer_change_previews_every_recipient_and_preserves_file_restrictions() {
+    let dir = tempfile::tempdir().unwrap();
+    let local = "http://127.0.0.1:8000/v1/decisions";
+    let hosted = "https://review.example.com/v1/decisions";
+    let mut cfg = config("private", local, 500, false);
+    cfg["routes"]["other"]["review"] = json!({"deny_on":["pii"]});
+    cfg["routes"]["other"]["screening"] = json!({"local_only":true});
+    let (app, _, task) = gateway_app(cfg, |name| {
+        (name == "GATEWAY_DECISION_API_ENDPOINT").then(|| hosted.into())
+    })
+    .await;
+    let (admin, _) = routers(
+        app.enable_accounts(&dir.path().join("owners.sqlite"))
+            .unwrap(),
+    );
+    let owner = managed_owner(&admin).await;
+    let (_, state) = admin_json(&admin, "GET", BASE, &owner, None).await;
+    let mut draft = state["settings"].clone();
+    draft["decision_model"] = json!({"model":"cloud","endpoint":hosted,
+        "local_first":state["settings"]["decision_model"]});
+    let endpoint = format!("{BASE}/preview");
+    let preview = |body| admin_json(&admin, "POST", &endpoint, &owner, Some(body));
+    let (status, result) = preview(draft.clone()).await;
+    assert_eq!(status, 200, "{result}");
+    assert!(result["consent_token"].is_string());
+    let changes = result["operations"].as_array().unwrap();
+    assert_eq!(changes.len(), 3);
+    for change in changes {
+        let expected = if change["operation"] == "other" {
+            json!([[local, "private"]])
+        } else {
+            json!([[local, "private"], [hosted, "cloud"]])
+        };
+        assert_eq!(change["reviewers"], expected);
+    }
+    let mut invalid = draft.clone();
+    invalid["route_screening"]["other"] = json!({"local_only":false});
+    assert_eq!(preview(invalid).await.0, 400);
+    let mut invalid = draft.clone();
+    invalid["decision_model"]["thresholds"] = json!({"pii":0});
+    assert_eq!(preview(invalid).await.0, 400);
+    let mut invalid = draft.clone();
+    let q = json!({"name":"release","instructions":"Unreleased?", "threshold_percent":30,"action":"audit"});
+    invalid["route_screening"]["action"] = json!({"questions":[q,q]});
+    assert_eq!(preview(invalid).await.0, 400);
+    draft["decision_model"]
+        .as_object_mut()
+        .unwrap()
+        .remove("local_first");
+    assert_eq!(preview(draft).await.0, 400);
+    task.abort();
+}

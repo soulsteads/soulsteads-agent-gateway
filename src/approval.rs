@@ -139,7 +139,7 @@ impl Approvals {
         key: Fingerprint,
         agent: &str,
         key_expiry: Instant,
-        action: Action<'_>,
+        action: &Action<'_>,
     ) -> Result<Response, StatusCode> {
         self.prune();
         if self.0.len() >= MAX_APPROVALS
