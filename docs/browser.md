@@ -226,3 +226,17 @@ rmdir "$fixture_tmp"
 The fixture starts a fixed-site Chromium worker with a loopback HTTPS page and a personal worker in a separate offline network namespace. It checks that the allowed workload can discover tools, open and read the page, fill a field, trigger an observable DOM change by clicking, and close the browser. A second certificate admitted to the same workload can discover the tools but cannot reuse the original certificate's browser handle. The fixture also checks the stdio adapter, denial for an unapproved workload and an untrusted server, the operator listener, closed handles, and that page text is not written to Gateway process logs. After approval, both workloads hold live Chromium pages. The fixture redirects one socket to the other worker and verifies that a snapshot is refused. It then stops the personal worker, launches a new one at the same path and confirms the replacement renders its own document. Gateway must deny the old handle and tool discovery for that workload while the fixed-site browser continues working. Expect the final line to report offline process replacement refusal. This fixture exercises local browser isolation. Qualify the deployed network policy and model separately.
 
 To also check native harness discovery and invocation, append `--codex /absolute/path/to/codex` to the Python command (use the executable, not a version-manager shim). The fixture uses an isolated Codex home and the app-server protocol to list tools and open and close Chromium through the stdio adapter. It does not run a model turn or use a saved Codex account.
+
+## Screen browser pages
+
+For a worker-based browser, add this optional setting inside the workload's browser configuration. Match the exact trusted local Decisions reviewer from Decision models. Restart the gateway and approve the changed scope.
+
+```json
+"page_review": {
+  "endpoint": "http://127.0.0.1:8000/v1/decisions",
+  "model": "local-review",
+  "threshold_percent": 50
+}
+```
+
+The reviewer sees bounded visible text, roles and names, which may contain sensitive data. It receives no raw HTML, worker handles, reference IDs or separate form values. A match, failed review or mismatched reviewer withholds the result and retires the browser handle. Open a fresh session. Never repeat a write just to recover its result. This check cannot undo a click. Signed-in reads use the route's [inbound policy](decision-policies.md#screen-read-results).

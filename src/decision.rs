@@ -1,6 +1,6 @@
 mod api;
 mod screening;
-use screening::{Action, Question};
+pub(crate) use screening::{Action, Question};
 pub(crate) use screening::{PiiAction, Screening, credentials, scan};
 
 use reqwest::{
@@ -457,13 +457,34 @@ impl DecisionModel {
         body: Option<&str>,
         questions: &[Question],
     ) -> Verdict {
+        // Preserve the exact validated JSON text, including any repeated members.
+        let proposed =
+            json!({"route":route,"method":method,"destination":destination.as_str(),"body":body});
+        self.evaluate(policies, proposed, questions).await
+    }
+
+    pub(crate) async fn content(&self, kind: &str, text: &str, questions: &[Question]) -> Verdict {
+        if !self.local
+            || !self.supports_questions()
+            || questions.is_empty()
+            || text.len() > MAX_REVIEW_BODY
+        {
+            return Verdict::Unavailable;
+        }
+        self.evaluate([None, None], json!({"kind":kind,"content":text}), questions)
+            .await
+    }
+
+    async fn evaluate(
+        &self,
+        policies: [Option<&ReviewPolicy>; 2],
+        proposed: Value,
+        questions: &[Question],
+    ) -> Verdict {
         let Ok(_permit) = self.slots.try_acquire() else {
             return Verdict::Unavailable;
         };
-        let Some(decision) = self
-            .classify(route, method, destination, body, questions)
-            .await
-        else {
+        let Some(decision) = self.classify(proposed, questions).await else {
             return Verdict::Unavailable;
         };
         if decision.uncertain {
@@ -484,17 +505,7 @@ impl DecisionModel {
         }
     }
 
-    async fn classify(
-        &self,
-        route: &str,
-        method: &str,
-        destination: &Url,
-        body: Option<&str>,
-        questions: &[Question],
-    ) -> Option<Decision> {
-        // Serialize the exact validated JSON text as a string. Re-parsing and re-serializing
-        // the JSON for the model alone could hide duplicate object fields that still go upstream.
-        let proposed = json!({"route":route, "method":method, "destination":destination.as_str(), "body":body});
+    async fn classify(&self, proposed: Value, questions: &[Question]) -> Option<Decision> {
         let request = self.client.post(self.endpoint.clone());
         let (request, payload) = match &self.backend {
             Backend::Decisions { .. } => (request, api::payload(&self.model, &proposed, questions)),
@@ -539,7 +550,13 @@ impl DecisionModel {
         }
         match &self.backend {
             Backend::Decisions { threshold_percent } => {
-                return api::result(&data, *threshold_percent, &self.thresholds, questions);
+                return api::result(
+                    &data,
+                    *threshold_percent,
+                    &self.thresholds,
+                    questions,
+                    proposed.get("kind").is_some(),
+                );
             }
             Backend::SemanticRouter { config, .. } => return config.result(&self.model, &data),
             Backend::OpenAi { .. } => {}

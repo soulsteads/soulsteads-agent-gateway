@@ -91,6 +91,7 @@ pub(super) async fn read(State(app): State<App>, headers: HeaderMap) -> Response
             .lock()
             .map_err(|_| error(INTERNAL))?;
         Ok(Json(json!({
+            "comparisons": app.decision_settings.monitor.summary(),
             "window": WINDOW,
             "count": samples.len(),
             "detections": samples.iter().filter(|s| s.detected).count(),
