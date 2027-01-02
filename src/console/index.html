@@ -290,6 +290,8 @@
                   <option value="existing">Existing policy</option>
                   <option value="credentials">Block credentials</option>
                   <option value="private">Local PII block</option>
+                  <option value="inbound">Screen incoming instructions</option>
+                  <option value="shadow">Compare PII blocks in shadow mode</option>
                   <option value="documents">Sensitive documents</option>
                   <option value="message">Message commitments</option>
                 </select></label>
@@ -323,6 +325,9 @@
               <p>Last 200 screening and model checks since restart. A request can have several checks. Feedback has no effect on policy.</p>
               <button type="button" id="decision-refresh-analytics" class="secondary">Refresh activity</button>
               <p id="decision-stats" role="status"></p>
+              <h4>Shadow comparisons</h4>
+              <ul id="decision-comparisons" class="items"></ul>
+              <h4>Active checks</h4>
               <ul id="decision-samples" class="items" aria-label="Recent checks"></ul>
             </details>
             <details id="decision-history" hidden>

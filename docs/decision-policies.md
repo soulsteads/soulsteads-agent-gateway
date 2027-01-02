@@ -51,3 +51,17 @@ jq -r '"Gateway-Review-Consent: " + .consent_token' preview.json |
 ```
 
 Expect the next revision. If the settings changed, reload and preview again.
+
+## Screen read results
+
+Select a contracted GET or connected read, attach **Screen incoming instructions** and preview the local reviewer. This requires a trusted local Decisions model. The policy uses `"direction":"inbound"` and one or more block or audit questions. The gateway checks only the bounded result after projection, contract validation and response plugins. A block withholds the response with 403. An uncertain, invalid or unavailable required verdict also withholds it. An audit match allows delivery. This cannot undo a provider action. No mutation response, raw provider headers or binary data is eligible.
+
+Use synthetic examples, including an ordinary instruction manual, to measure false positives and missed detections. For MCP pages, see [browser page screening](browser.md#screen-browser-pages).
+
+## Compare a candidate
+
+Select **Compare PII blocks in shadow mode**. This adds a `shadow` policy for one candidate per operation. It checks admitted, already screened request bytes in memory. Open **Review activity** to compare what passed or received approval with what the candidate would have done. The latest 200 comparisons live in memory until restart. Denied requests are excluded.
+
+A shadow policy accepts a PII scan or questions. Questions require a trusted local Decisions reviewer and an existing live review on the request. A separate client and two background slots isolate candidate checks. Larger bodies, saturation or ineligible traffic show as skipped. A 750 ms deadline or malformed answer yields unavailable. Neither counts as a clear finding. The underlying local model service may still share compute resources. No second provider request or new approval is created.
+
+To promote a candidate, change its direction to `outbound`, set `screening.local_only` if needed and repeat preview, consent and testing. Check the reviewer list carefully. The promoted policy can change where requests go for review.

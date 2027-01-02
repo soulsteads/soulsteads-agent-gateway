@@ -27,6 +27,8 @@ struct Policy {
 #[serde(rename_all = "snake_case")]
 enum Direction {
     Outbound,
+    Inbound,
+    Shadow,
 }
 
 #[derive(Clone, Deserialize, Serialize, Eq, PartialEq)]
@@ -50,8 +52,11 @@ struct Destination {
 #[derive(Default, Serialize, Eq, PartialEq)]
 pub(crate) struct Plan {
     ids: Vec<String>,
+    pub(crate) outbound: bool,
     class: Option<String>,
     pub(crate) screening: Screening,
+    pub(crate) inbound: Screening,
+    pub(crate) shadow: Option<(String, Screening)>,
     pub(crate) block_credentials: bool,
     pub(crate) audience: Option<String>,
 }
@@ -64,6 +69,22 @@ impl Plan {
             return Ok(());
         }
         self.ids.push(rule.id.clone());
+        match rule.direction {
+            Direction::Shadow => {
+                if self.shadow.is_some() {
+                    return Err("Choose a single shadow candidate per operation.");
+                }
+                self.shadow = Some((rule.id.clone(), rule.screening.clone()));
+                return Ok(());
+            }
+            Direction::Inbound => {
+                self.inbound
+                    .questions
+                    .extend(rule.screening.questions.iter().cloned());
+                return self.inbound.validate();
+            }
+            Direction::Outbound => self.outbound = true,
+        }
         self.block_credentials |= rule.block_credentials;
         if let Some(audience) = &rule.audience {
             if self.audience.as_ref().is_some_and(|a| a != audience) {
@@ -127,6 +148,7 @@ impl Active {
         route: &'a policy::Route,
     ) -> Option<&'a Screening> {
         self.plan(agent, name)
+            .filter(|p| p.outbound)
             .map(|p| &p.screening)
             .or_else(|| self.screening(name, route))
     }
@@ -152,6 +174,29 @@ impl Active {
                 return Err("A message policy needs a named audience and at least one question.");
             }
             rule.screening.validate()?;
+            if rule.direction != Direction::Outbound {
+                let screen = &rule.screening;
+                if rule.block_credentials
+                    || rule.audience.is_some()
+                    || screen.questions.is_empty() && screen.pii.is_none()
+                {
+                    return Err("Use screening questions or a shadow PII scan for this direction.");
+                }
+                if rule.direction == Direction::Inbound
+                    && (screen.pii.is_some() || screen.may_require_approval())
+                {
+                    return Err("Response screening supports block and audit questions only.");
+                }
+                if !screen.questions.is_empty()
+                    && !self
+                        .final_model(true)
+                        .is_some_and(DecisionModel::supports_questions)
+                {
+                    return Err(
+                        "Response and shadow questions require a trusted local Decisions reviewer.",
+                    );
+                }
+            }
         }
         let mut classes = HashMap::new();
         for d in &library.destinations {
@@ -202,6 +247,15 @@ impl Active {
                             class: class.cloned(),
                             ..Default::default()
                         });
+                    if rule.direction == Direction::Inbound
+                        && route.connection_operation.is_none()
+                        && (route.method != axum::http::Method::GET
+                            || route.data_policy.response.is_none())
+                    {
+                        return Err(
+                            "Response review requires a contracted GET or a connected read.",
+                        );
+                    }
                     plan.attach(rule)?;
                     self.validate_screening(
                         &plan.screening,

@@ -1,4 +1,5 @@
 mod personal;
+mod review;
 use crate::agent_tls::Identity;
 use base64::Engine;
 use personal::{Personal, Target};
@@ -47,6 +48,8 @@ struct Workload {
     #[serde(skip)]
     worker_peer: Option<Arc<WorkerPeer>>,
     signed_in_read: Option<String>,
+    #[serde(default, deserialize_with = "crate::data_policy::present")]
+    page_review: Option<review::PageReview>,
     #[serde(default)]
     inspect_only: bool,
     #[serde(default, deserialize_with = "crate::data_policy::present")]
@@ -493,6 +496,24 @@ impl BrowserConfig {
             } else {
                 json!({"mode":if slot.inspect_only {"inspect_only"} else {"fixed"}})
             };
+            if let Some(config) = &slot.page_review {
+                let active = app
+                    .decision_settings
+                    .snapshot()
+                    .map_err(|_| "Cannot load page review settings.")?;
+                if slot.signed_in_read.is_some() || !config.matches(&active) {
+                    return Err(
+                        "Page review requires a matching trusted local Decisions endpoint on a browser worker.",
+                    );
+                }
+                summary["page_review"] = json!(config);
+                let digest = crate::fingerprint(summary.to_string().as_bytes());
+                slot.scope = Some(format!(
+                    "{}@{}",
+                    slot.site_id,
+                    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest)
+                ));
+            }
             summary["site_id"] = json!(slot.site_id);
             summary["scope"] = json!(slot.scope.as_ref().unwrap_or(&slot.site_id));
             policies[workload] = summary;
@@ -670,7 +691,11 @@ impl Tools {
         } else {
             WorkerRequest::Open {}
         };
-        let result = match self.service.call_worker(&workload, request).await {
+        let result = match self
+            .service
+            .page(&workload, request, &identity, &browser_id, revision)
+            .await
+        {
             Ok(result) => result,
             Err(error) => {
                 self.service.unbind(&browser_id);
@@ -843,7 +868,9 @@ impl Tools {
         let personal = || workload.personal.as_ref().ok_or_else(denied);
         let target = match action {
             Action::Worker(request) => {
-                let result = service.call_worker(&workload, request).await?;
+                let result = service
+                    .page(&workload, request, &identity, id, revision)
+                    .await?;
                 if closing {
                     service.unbind(id);
                     return Ok(output(json!({"closed":true})));
@@ -888,7 +915,9 @@ impl Tools {
             base: base.clone(),
             html,
         };
-        let result = service.call_worker(&workload, request).await?;
+        let result = service
+            .page(&workload, request, &identity, id, revision)
+            .await?;
         Ok(output(
             json!({"url":base,"text":result.text,"refs":result.refs}),
         ))
@@ -1156,6 +1185,7 @@ mod tests {
                     worker_socket: Some(socket.clone()),
                     worker_peer: Some(Arc::new(WorkerPeer::bind(&socket).await.unwrap())),
                     signed_in_read: None,
+                    page_review: None,
                     inspect_only: false,
                     personal: None,
                     scope: None,

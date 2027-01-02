@@ -24,6 +24,7 @@ use std::{
 };
 
 mod library;
+mod shadow;
 
 const MAX_BYTES: usize = 96 * 1024;
 const HISTORY_PAGE: usize = 50;
@@ -46,6 +47,7 @@ pub(crate) struct Document {
 pub(crate) struct Active {
     source: Document,
     plans: library::Plans,
+    shadow_model: Option<DecisionModel>,
     model: Option<DecisionModel>,
     local_first: Option<DecisionModel>,
 }
@@ -139,6 +141,7 @@ impl Active {
         }
         let mut active = Self {
             plans: Default::default(),
+            shadow_model: None,
             source,
             model,
             local_first,
@@ -168,6 +171,21 @@ impl Active {
             )?;
         }
         active.plans = active.compile_library(routes, agents)?;
+        if active.plans.values().flat_map(|p| p.values()).any(|p| {
+            p.shadow
+                .as_ref()
+                .is_some_and(|(_, s)| !s.questions.is_empty())
+        }) {
+            let config = active
+                .source
+                .decision_model
+                .as_ref()
+                .ok_or("Missing shadow reviewer.")?;
+            active.shadow_model = Some(DecisionModel::new(
+                config.local_first.as_deref().unwrap_or(config).clone(),
+                bindings,
+            )?);
+        }
         Ok(active)
     }
 
@@ -182,7 +200,7 @@ impl Active {
             .or_else(|| self.source.route_screening.get(name))
     }
 
-    fn final_model(&self, local_only: bool) -> Option<&DecisionModel> {
+    pub(crate) fn final_model(&self, local_only: bool) -> Option<&DecisionModel> {
         if local_only {
             self.local_first
                 .as_ref()
@@ -238,6 +256,7 @@ struct Consent {
 }
 
 pub(crate) struct Settings {
+    monitor: shadow::Monitor,
     consent: Mutex<Option<Consent>>,
     pub(crate) analytics: analytics::Analytics,
     latest: RwLock<Arc<Active>>,
@@ -253,6 +272,7 @@ pub(crate) struct Settings {
 impl Settings {
     pub(crate) fn new(active: Active, bindings: Bindings) -> Self {
         Self {
+            monitor: Default::default(),
             consent: Mutex::new(None),
             analytics: Default::default(),
             latest: RwLock::new(Arc::new(active)),
@@ -454,6 +474,7 @@ struct Change<'a> {
     plan_after: Option<&'a library::Plan>,
     screening_before: Option<&'a Screening>,
     screening_after: Option<&'a Screening>,
+    local_content: Option<(&'a str, &'a str)>,
     reviewers: Vec<(&'a str, &'a str)>,
 }
 
@@ -483,11 +504,17 @@ fn changes<'a>(
         let reviewed = after.is_some()
             || entry.route_review.is_some()
             || screening_after.is_some_and(|p| !p.questions.is_empty());
+        let content = plan_after.is_some_and(|p| {
+            !p.inbound.questions.is_empty()
+                || p.shadow
+                    .as_ref()
+                    .is_some_and(|(_, s)| !s.questions.is_empty())
+        });
         if before == after
             && mode_before == mode_after
             && plan_before == plan_after
             && screening_before == screening_after
-            && !(model_changed && reviewed)
+            && !(model_changed && (reviewed || content))
         {
             continue;
         }
@@ -513,6 +540,11 @@ fn changes<'a>(
             plan_after,
             screening_before,
             screening_after,
+            local_content: if content {
+                proposed.final_model(true).map(DecisionModel::target)
+            } else {
+                None
+            },
             reviewers,
         });
     }

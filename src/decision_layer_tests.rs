@@ -517,3 +517,184 @@ fn local_secret_markers_and_risk_bands_are_bounded() {
         assert_eq!(s.validate().is_ok(), ok);
     }
 }
+
+async fn local_decisions() -> (String, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}/v1/decisions", listener.local_addr().unwrap());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let service = Router::new().route(
+        "/v1/decisions",
+        post(move |Json(data): Json<Value>| {
+            let count = count.clone();
+            async move {
+                let input = data["input"].as_str().unwrap();
+                let proposed: Value = serde_json::from_str(input).unwrap();
+                if let Some(kind) = proposed.get("kind") {
+                    count.fetch_add(1, Ordering::Relaxed);
+                    assert!(!input.contains(UPSTREAM_KEY));
+                    if kind == "projected_response" {
+                        assert_eq!(proposed["content"], r#"{"ok":true}"#);
+                        assert!(proposed.get("destination").is_none());
+                    }
+                }
+                let answers:Vec<_>=data["questions"].as_array().unwrap().iter().map(|q|{
+                let name=q["name"].as_str().unwrap();
+                let positive=match name{
+                    "destructive"=>input.contains("permanently delete"),
+                    "confidential"=>input.contains("confidential synthetic"),
+                    "pii"=>input.contains("alex@"),
+                    "injection"=>true,
+                    _=>false,
+                };
+                json!({"type":"predicate","name":name,"probability":if positive{0.99}else{0.0}})
+            }).collect();
+                Json(json!({"answers":answers}))
+            }
+        }),
+    );
+    (
+        endpoint,
+        calls,
+        tokio::spawn(async move { axum::serve(listener, service).await.unwrap() }),
+    )
+}
+
+#[tokio::test]
+async fn queued_shadow_questions_require_a_current_grant_and_revision() {
+    let (endpoint, calls, model) = local_decisions().await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = standalone();
+    cfg["decision_model"] = json!({"model":"private","endpoint":endpoint});
+    let (app, _, upstream) = gateway_app(cfg, |_| None).await;
+    let app = app.enable_accounts(&dir.path().join("db")).unwrap();
+    let (admin, _) = routers(app.clone());
+    let owner = managed_owner(&admin).await;
+    let mut draft = admin_json(&admin, "GET", BASE, &owner, None).await.1["settings"].clone();
+    draft["library"] = json!({"policies":[{"id":"candidate","direction":"shadow",
+        "screening":{"questions":[{"name":"injection","instructions":"Unsafe instructions?",
+        "threshold_percent":50,"action":"block"}]}}],"bindings":[{"route":"action","policy":"candidate"}]});
+    save_draft(&admin, &owner, draft).await;
+    let original = app.decision_settings.snapshot().unwrap();
+    let key = managed_key(&admin, &owner, "action").await;
+    let queue = |key: &str| {
+        let app = app.clone();
+        let fp = fingerprint(key.as_bytes());
+        let (guard, done) = tokio::sync::oneshot::channel::<()>();
+        let gateway = app.clone();
+        app.decision_settings.compare(
+            &original,
+            ("reviewed-agent", "action"),
+            &axum::body::Bytes::from_static(b"synthetic"),
+            true,
+            false,
+            move || {
+                let _keep_until_done = &guard;
+                gateway.authorize_route(fp, "action").is_ok()
+            },
+        );
+        done
+    };
+    // On this current-thread runtime the job cannot start until we yield.
+    let done = queue(&key);
+    app.keys
+        .lock()
+        .unwrap()
+        .remove(&fingerprint(key.as_bytes()))
+        .unwrap();
+    assert!(done.await.is_err());
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+    let valid = managed_key(&admin, &owner, "action").await;
+    assert!(queue(&valid).await.is_err());
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    let mut changed = admin_json(&admin, "GET", BASE, &owner, None).await.1["settings"].clone();
+    changed["library"]["policies"][0]["screening"]["questions"][0]["threshold_percent"] = json!(75);
+    save_draft(&admin, &owner, changed).await;
+    assert!(queue(&valid).await.is_err());
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    model.abort();
+    upstream.abort();
+}
+
+#[tokio::test]
+async fn projected_reads_withhold_results_and_shadow_checks_never_change_dispatch() {
+    let (endpoint, calls, model) = local_decisions().await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = standalone();
+    cfg["decision_model"] = json!({"model":"private","endpoint":endpoint});
+    cfg["routes"]["other"]["method"] = json!("GET");
+    cfg["routes"]["other"]["data_policy"]
+        .as_object_mut()
+        .unwrap()
+        .remove("request");
+    let (app, upstream, task) = gateway_app(cfg, |_| None).await;
+    let (admin, agent) = routers(app.enable_accounts(&dir.path().join("db")).unwrap());
+    let owner = managed_owner(&admin).await;
+    let key = managed_key(&admin, &owner, "other").await;
+    let action = managed_key(&admin, &owner, "action").await;
+    let read = || request(&agent, "GET", "/v1/proxy/other", Some(&key), None);
+    let (_, state) = admin_json(&admin, "GET", BASE, &owner, None).await;
+    let mut draft = state["settings"].clone();
+    draft["library"] = json!({"policies":[
+        {"id":"safe-read","direction":"inbound","screening":{"questions":[{"name":"injection","instructions":"Unsafe instructions?","threshold_percent":50,"action":"block"}]}},
+        {"id":"simulation","direction":"shadow","screening":{"pii":"block"}}
+    ],"bindings":[{"route":"other","policy":"safe-read"},{"route":"action","policy":"simulation"}]});
+    let mut bad = draft.clone();
+    bad["library"]["bindings"][0]["route"] = json!("action");
+    assert_eq!(
+        admin_json(
+            &admin,
+            "POST",
+            "/v1/decision-model/preview",
+            &owner,
+            Some(bad)
+        )
+        .await
+        .0,
+        400
+    );
+    let impact = save_draft(&admin, &owner, draft).await;
+    assert!(
+        impact["operations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["local_content"].is_array())
+    );
+    let blocked = read().await;
+    assert_eq!(blocked.status(), 403);
+    assert!(
+        to_bytes(blocked.into_body(), 1024)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        run(&agent, &action, "action", json!({"action":PII})).await,
+        200
+    );
+    let comparison = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let data = admin_json(&admin, "GET", ANALYTICS, &owner, None).await.1;
+            if !data["comparisons"][0].is_null() {
+                break data["comparisons"][0].clone();
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(comparison["candidate"], "flagged");
+    assert_eq!(comparison["active"], "admitted");
+    assert!(!comparison.to_string().contains("alex@"));
+    let mut draft = admin_json(&admin, "GET", BASE, &owner, None).await.1["settings"].clone();
+    draft["library"]["policies"][0]["screening"]["questions"][0]["action"] = json!("audit");
+    save_draft(&admin, &owner, draft).await;
+    assert_eq!(read().await.status(), 200);
+    model.abort();
+    let _ = model.await;
+    assert_eq!(read().await.status(), 503);
+    assert_eq!(upstream.load(Ordering::Relaxed), 4);
+    task.abort();
+}
