@@ -80,6 +80,7 @@ mod task;
 #[cfg(test)]
 mod tests;
 mod wallet;
+mod web;
 mod web_broker;
 mod workload_enrollment;
 
@@ -807,7 +808,7 @@ async fn forward(
     } else {
         MAX_REQUEST
     };
-    let limit = if route.data_policy.request.is_some() {
+    let limit = if route.web.is_some() || route.data_policy.request.is_some() {
         limit.min(data_policy::MAX_BODY)
     } else {
         limit
@@ -938,6 +939,11 @@ async fn forward(
     } else {
         input_hash
     };
+    let web_input = route
+        .web
+        .as_ref()
+        .map(|w| w.parse(&payload, &app.domains))
+        .transpose()?;
     let connected = if let Some(operation) = route.connection_operation {
         let input = connections::Request::parse(operation, &payload)?;
         input.authorize(app, &caller)?;
@@ -945,7 +951,7 @@ async fn forward(
     } else {
         None
     };
-    let mutation = if route.method == Method::GET || connected.is_some() {
+    let mutation = if route.method == Method::GET || connected.is_some() || web_input.is_some() {
         if operation_id.is_some() {
             return Err(StatusCode::BAD_REQUEST);
         }
@@ -1238,15 +1244,20 @@ async fn forward(
     if app.decision_settings.snapshot()?.revision() != decision.revision() {
         return Err(StatusCode::CONFLICT);
     }
-    let mut outbound = app
-        .client
-        .request(route.method.clone(), route.url.clone())
-        .header(header::ACCEPT, "application/json");
-    if !payload.is_empty() && !typed {
-        outbound = outbound
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(payload.clone());
-    }
+    let mut outbound = if let (Some(provider), Some(input)) = (&route.web, &web_input) {
+        provider.request(&app.client, &route.url, input)
+    } else {
+        let mut outbound = app
+            .client
+            .request(route.method.clone(), route.url.clone())
+            .header(header::ACCEPT, "application/json");
+        if !payload.is_empty() && !typed {
+            outbound = outbound
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(payload.clone());
+        }
+        outbound
+    };
     if let Some(authorization) = &route.authorization {
         outbound = outbound.header(header::AUTHORIZATION, authorization.clone());
     }
@@ -1389,9 +1400,7 @@ async fn forward(
             Ok(())
         };
         let Some(inbound) = plan.map(|p| &p.inbound).filter(|s| !s.questions.is_empty()) else {
-            // A task can mark a read sensitive without configuring any inbound
-            // questions. Check after projection, before release or task history.
-            if event == Some(task::Event::SensitiveRead) {
+            if route.web.is_some() || event == Some(task::Event::SensitiveRead) {
                 recheck()?;
             }
             return Ok(response);
@@ -1557,7 +1566,15 @@ async fn forward(
         drop(admission);
         match response {
             Ok(response) => {
-                read_upstream(response, route, &agent, route_name, journal.as_ref()).await
+                read_upstream(
+                    response,
+                    route,
+                    &agent,
+                    route_name,
+                    journal.as_ref(),
+                    web_input.as_ref(),
+                )
+                .await
             }
             Err(code) => Err(code),
         }
@@ -1683,6 +1700,7 @@ async fn read_upstream(
     agent: &str,
     route_name: &str,
     journal: Option<&audit::Journal>,
+    web_input: Option<&web::Input>,
 ) -> Result<Response, StatusCode> {
     let contract = route.data_policy.response.as_ref();
     let status = response.status();
@@ -1691,7 +1709,8 @@ async fn read_upstream(
     } else {
         MAX_RESPONSE
     };
-    if status.is_redirection()
+    if route.web.as_ref().is_some_and(|w| !w.accepts(&response))
+        || status.is_redirection()
         || (contract.is_some() && (!status.is_success() || !is_json(response.headers())))
         || response
             .content_length()
@@ -1711,6 +1730,16 @@ async fn read_upstream(
         }
         body.extend_from_slice(&chunk);
     }
+    let (content_type, body) = if let Some(provider) = &route.web {
+        (
+            "application/json",
+            provider
+                .project(&body, web_input.ok_or(StatusCode::BAD_GATEWAY)?)
+                .ok_or(StatusCode::BAD_GATEWAY)?,
+        )
+    } else {
+        (content_type, body)
+    };
     project_response(
         status,
         content_type,

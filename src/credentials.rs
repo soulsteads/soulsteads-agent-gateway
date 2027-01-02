@@ -208,6 +208,7 @@ enum ApiHeader {
     ApiKey,
     XApiKey,
     XAuthToken,
+    XSubscriptionToken,
 }
 
 pub(crate) struct Credential {
@@ -262,6 +263,20 @@ impl Spec {
                 matches!(inject, Injection::Bearer) || (jira && matches!(inject, Injection::Basic))
             }
             _ => false,
+        }
+    }
+
+    /// Only simple, provider-specific key injection is valid for web APIs.
+    pub(crate) fn web_header(&self) -> Option<&'static str> {
+        match &self.auth {
+            Auth::Bearer { .. } => Some("authorization"),
+            Auth::ApiKey { header, .. } => Some(header.name()),
+            Auth::Bitwarden { inject, .. } | Auth::Managed { inject, .. } => match inject {
+                Injection::Bearer => Some("authorization"),
+                Injection::ApiKey { header } => Some(header.name()),
+                _ => None,
+            },
+            _ => None,
         }
     }
 
@@ -410,15 +425,22 @@ impl Spec {
     }
 }
 
+impl ApiHeader {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::ApiKey => "api-key",
+            Self::XApiKey => "x-api-key",
+            Self::XAuthToken => "x-auth-token",
+            Self::XSubscriptionToken => "x-subscription-token",
+        }
+    }
+}
+
 fn api_key(header: &ApiHeader, value: &str) -> Result<Credential, &'static str> {
     if !visible(value) {
         return Err("invalid upstream API key");
     }
-    let name = HeaderName::from_static(match header {
-        ApiHeader::ApiKey => "api-key",
-        ApiHeader::XApiKey => "x-api-key",
-        ApiHeader::XAuthToken => "x-auth-token",
-    });
+    let name = HeaderName::from_static(header.name());
     Credential::new(name, value)
 }
 

@@ -15,6 +15,8 @@ struct RouteSummary<'a> {
     method: &'a str,
     destination: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
+    web: Option<&'a crate::web::Spec>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     connection_operation: Option<crate::connections::Operation>,
     #[serde(skip_serializing_if = "Option::is_none")]
     posting: Option<serde_json::Value>,
@@ -95,6 +97,7 @@ async fn inventory(State(app): State<App>, headers: HeaderMap) -> Response {
                 name,
                 method: route.method.as_str(),
                 destination: &route.url[..url::Position::AfterPath],
+                web: route.web.as_ref().map(|p| &p.spec),
                 connection_operation: route.connection_operation,
                 posting: route.posting.as_ref().map(|p| p.summary()),
                 wallet: route.wallet.as_ref(),
@@ -112,9 +115,11 @@ async fn inventory(State(app): State<App>, headers: HeaderMap) -> Response {
                 request_plugins: route.plugins.request.iter().map(|p| p.name()).collect(),
                 response_plugins: route.plugins.response.iter().map(|p| p.name()).collect(),
                 request_contract: route.data_policy.request.is_some()
+                    || route.web.is_some()
                     || route.posting.is_some()
                     || route.wallet.is_some(),
                 response_contract: route.data_policy.response.is_some()
+                    || route.web.is_some()
                     || route.posting.is_some()
                     || route.wallet.is_some()
                     || route.connection_operation.is_some(),
