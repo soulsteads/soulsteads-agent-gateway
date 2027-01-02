@@ -95,3 +95,36 @@ Add the following two definitions to the library, binding the first to a sensiti
 ```
 
 The sequence rule remembers only whether the gateway released a successful sensitive read during this grant. It does not prove a transfer contains that data. Event-only rules do not need a model. Calls using one task key are serialized by rejecting overlapping requests with 409. Separate keys are separate tasks. Do not give a workload concurrent independent grants if it must stay within a single task.
+
+## Send selected questions to a specialist
+
+Enable a classifier. In **Policy draft (JSON)**, adapt the example below to an existing route and a trusted local Decisions API. The specialist receives the operation name and HTTP method. The existing route and agent rules still apply, including any separate body review.
+
+```json
+{
+  "profiles": [{
+    "id": "scope",
+    "reviewer": {"endpoint": "http://127.0.0.1:8090/v1/decisions", "model": "scope", "timeout_ms": 900},
+    "input": "operation",
+    "concurrency": 2
+  }],
+  "policies": [{
+    "id": "confirm-deletion",
+    "direction": "outbound",
+    "specialist": "scope",
+    "screening": {"questions": [{
+      "name": "deletion", "instructions": "Does the proposed operation delete data?",
+      "threshold_percent": 40, "action": "approval"
+    }]}
+  }],
+  "bindings": [{"route": "send", "policy": "confirm-deletion"}]
+}
+```
+
+Choose `operation`, `body` (the screened request text) or `both`. The request also includes a specialist marker and the policy questions. It omits the destination URL, injected credentials and earlier verdicts. Check every recipient in Preview. Confirm, run the synthetic probes for all models and apply. Probe inputs are synthetic examples, independent of the live input selection.
+
+For a network deployment, set `GATEWAY_DECISION_SPECIALISTS=scope` on the gateway and bind `GATEWAY_DECISION_SPECIALIST_SCOPE_ENDPOINT` to the exact trusted HTTPS URL. Use the same URL in the profile. Set the corresponding `_KEY_FILE` or `_KEY` and optional `_CA_FILE` on the server. Use comma-separated IDs with letters, digits and underscores for multiple bindings. Keep hosted OpenAI review in the separately authorized primary stage.
+
+Up to four profiles run once each in binding order before general outbound review. Each has 1–8 concurrent requests and a timeout of 100–5000 ms. The specialists share a five-second deadline per send. A veto, invalid answer or unavailable required reviewer stops the send. No automatic fallback is attempted. Activity identifies each stage by profile ID.
+
+**Payment commitments** adds a local question about fees, penalties and recurring obligations. Review its example thresholds. Enforce payment limits separately with spending controls. A model cannot authorize spending beyond a hard limit.

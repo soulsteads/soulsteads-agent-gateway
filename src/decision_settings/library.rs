@@ -6,6 +6,7 @@ use crate::decision::PiiAction;
 #[derive(Clone, Default, Deserialize, Serialize, Eq, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub(super) struct Library {
+    pub(super) profiles: Vec<specialists::Profile>,
     policies: Vec<Policy>,
     bindings: Vec<Binding>,
     destinations: Vec<Destination>,
@@ -16,6 +17,7 @@ pub(super) struct Library {
 struct Policy {
     id: String,
     direction: Direction,
+    specialist: Option<String>,
     #[serde(default)]
     screening: Screening,
     #[serde(default)]
@@ -54,6 +56,7 @@ struct Destination {
 #[derive(Default, Serialize, Eq, PartialEq)]
 pub(crate) struct Plan {
     ids: Vec<String>,
+    pub(crate) specialists: Vec<specialists::Stage>,
     pub(crate) outbound: bool,
     class: Option<String>,
     pub(crate) screening: Screening,
@@ -68,7 +71,7 @@ pub(crate) struct Plan {
 pub(super) type Plans = HashMap<String, HashMap<String, Plan>>;
 
 impl Plan {
-    fn attach(&mut self, rule: &Policy) -> Result<(), &'static str> {
+    fn attach(&mut self, rule: &Policy, library: &Library) -> Result<(), &'static str> {
         if self.ids.contains(&rule.id) {
             return Ok(());
         }
@@ -120,6 +123,19 @@ impl Plan {
             (Some(Audit), x) | (x, Some(Audit)) => x,
             (x, _) => x,
         };
+        if let Some(id) = &rule.specialist {
+            let profile = library
+                .profiles
+                .iter()
+                .find(|p| p.id == *id)
+                .ok_or("Unknown specialist.")?;
+            if self.specialists.iter().any(|stage| stage.id() == id) {
+                return Err("Bind a specialist at most once per operation.");
+            }
+            self.specialists
+                .push(specialists::Stage::new(profile, &rule.screening));
+            return Ok(());
+        }
         current
             .questions
             .extend(rule.screening.questions.iter().cloned());
@@ -190,6 +206,13 @@ impl Active {
                 return Err("A message policy needs a named audience and at least one question.");
             }
             rule.screening.validate()?;
+            if let Some(id) = &rule.specialist
+                && (rule.direction != Direction::Outbound
+                    || rule.screening.questions.is_empty()
+                    || !self.specialists.contains_key(id))
+            {
+                return Err("Choose a configured specialist for outbound policy questions.");
+            }
             if rule.event.is_some() && rule.direction != Direction::Intent {
                 return Err("Task events require an intent policy.");
             }
@@ -287,7 +310,7 @@ impl Active {
                             );
                         }
                     }
-                    plan.attach(rule)?;
+                    plan.attach(rule, library)?;
                     self.validate_screening(
                         &plan.screening,
                         route.review.is_some() || self.review(agent, name).is_some(),

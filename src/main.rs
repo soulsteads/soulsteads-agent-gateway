@@ -911,8 +911,11 @@ async fn forward(
     if !approval_required
         && approval_id.is_some()
         && !screening.is_some_and(|s| s.may_require_approval())
-        && !plan
-            .is_some_and(|p| p.intent.may_require_approval() || event == Some(task::Event::Export))
+        && !plan.is_some_and(|p| {
+            p.intent.may_require_approval()
+                || p.specialists.iter().any(|s| s.approval())
+                || event == Some(task::Event::Export)
+        })
     {
         return Err(StatusCode::BAD_REQUEST);
     }
@@ -1078,7 +1081,7 @@ async fn forward(
                 journal.as_ref(),
                 route_name,
                 decision.revision(),
-                decision.final_model(true),
+                decision.final_model(true).map(|m| (m, "intent")),
                 verdict,
                 started,
             )
@@ -1090,6 +1093,59 @@ async fn forward(
             Verdict::Flagged | Verdict::Uncertain => return Err(StatusCode::FORBIDDEN),
             Verdict::Clear | Verdict::Audit | Verdict::Approval => {}
             _ => return Err(StatusCode::SERVICE_UNAVAILABLE),
+        }
+    }
+    if let Some(plan) = plan
+        && !plan.specialists.is_empty()
+    {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        for stage in &plan.specialists {
+            if let Some(permit) = &browser_route {
+                permit.require(app, identity.as_ref())?;
+            }
+            if let Some(identity) = &identity {
+                identity.require(&caller)?;
+            }
+            app.authorize_route(fp, route_name)?;
+            if app.decision_settings.snapshot()?.revision() != decision.revision()
+                || app.mode(&caller, route_name) != mode
+            {
+                return Err(StatusCode::CONFLICT);
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Err(StatusCode::SERVICE_UNAVAILABLE);
+            }
+            let model = decision
+                .specialists
+                .get(stage.id())
+                .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+            let started = Instant::now();
+            let verdict = tokio::time::timeout_at(
+                deadline,
+                stage.review(model, route_name, route.method.as_str(), &payload),
+            )
+            .await
+            .unwrap_or(Verdict::Unavailable);
+            let label = format!("specialist.{}", stage.id());
+            app.decision_settings
+                .analytics
+                .record(
+                    journal.as_ref(),
+                    route_name,
+                    decision.revision(),
+                    Some((model, &label)),
+                    verdict,
+                    started,
+                )
+                .await?;
+            match verdict {
+                Verdict::Approval if approval_id.is_none() => {
+                    return check_or_request()?.ok_or(StatusCode::FORBIDDEN);
+                }
+                Verdict::Flagged | Verdict::Uncertain => return Err(StatusCode::FORBIDDEN),
+                Verdict::Clear | Verdict::Audit | Verdict::Approval => {}
+                _ => return Err(StatusCode::SERVICE_UNAVAILABLE),
+            }
         }
     }
     if review_required {
@@ -1145,7 +1201,7 @@ async fn forward(
                     journal.as_ref(),
                     route_name,
                     decision.revision(),
-                    Some(model),
+                    Some((model, if model.local { "local" } else { "external" })),
                     verdict,
                     started,
                 )

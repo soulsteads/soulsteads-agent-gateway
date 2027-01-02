@@ -153,6 +153,11 @@ async fn inventory(State(app): State<App>, headers: HeaderMap) -> Response {
                             && (decision
                                 .effective(name, route, &app.routes[**route])
                                 .is_some_and(|s| !s.questions.is_empty())
+                                || decision.plan(name, route).is_some_and(|p| {
+                                    !p.specialists.is_empty()
+                                        || !p.intent.questions.is_empty()
+                                        || !p.inbound.questions.is_empty()
+                                })
                                 || app
                                     .review_policies(&decision, name, route, **mode)
                                     .iter()

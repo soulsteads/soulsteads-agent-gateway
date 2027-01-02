@@ -533,6 +533,16 @@ async fn local_decisions() -> (String, Arc<AtomicUsize>, tokio::task::JoinHandle
                 if let Some(kind) = proposed.get("kind") {
                     count.fetch_add(1, Ordering::Relaxed);
                     assert!(!input.contains(UPSTREAM_KEY));
+                    if kind == "specialist" {
+                        assert!(proposed.get("destination").is_none());
+                        if data["model"] == "metadata" {
+                            assert!(proposed.get("body").is_none());
+                            assert_eq!(proposed["operation"], "action");
+                        } else {
+                            assert!(proposed.get("operation").is_none());
+                            assert!(proposed["body"].is_string());
+                        }
+                    }
                     if kind == "projected_response" {
                         assert_eq!(proposed["content"], r#"{"ok":true}"#);
                         assert!(proposed.get("destination").is_none());
@@ -894,4 +904,73 @@ async fn task_scope_is_immutable_and_history_is_isolated_between_grants() {
     }
     server.abort();
     model.abort();
+}
+
+#[tokio::test]
+async fn specialists_receive_only_declared_inputs_and_stop_at_a_veto() {
+    let (endpoint, calls, model) = local_decisions().await;
+    let mut cfg = standalone();
+    cfg["decision_model"] = json!({"model":"general","endpoint":endpoint});
+    let dir = tempfile::tempdir().unwrap();
+    let (app, upstream, server) = gateway_app(cfg, |_| None).await;
+    let (admin, agent) = routers(app.enable_accounts(&dir.path().join("db")).unwrap());
+    let owner = managed_owner(&admin).await;
+    let key = managed_key(&admin, &owner, "action").await;
+    let mut draft = admin_json(&admin, "GET", BASE, &owner, None).await.1["settings"].clone();
+    draft["library"] = json!({
+        "profiles":[
+            {"id":"privacy","input":"body","reviewer":{"model":"privacy","endpoint":endpoint},"concurrency":2},
+            {"id":"operation","input":"operation","reviewer":{"model":"metadata","endpoint":endpoint},"concurrency":1}],
+        "policies":[
+            {"id":"limit","direction":"outbound","specialist":"privacy","screening":{"questions":[{"name":"mismatch","instructions":"Destructive?","action":"block","threshold_percent":60}]}},
+            {"id":"operation","direction":"outbound","specialist":"operation","screening":{"questions":[{"name":"operation","instructions":"Risky?","action":"approval","threshold_percent":40}]}}],
+        "bindings":[{"route":"action","policy":"limit"},{"route":"action","policy":"operation"}]
+    });
+    for (path, value) in [
+        ("/policies/1/specialist", "privacy"),
+        ("/policies/1/specialist", "unknown"),
+        ("/profiles/0/input", "cookies"),
+        (
+            "/profiles/0/reviewer/endpoint",
+            "https://example.org/v1/decisions",
+        ),
+    ] {
+        let mut invalid = draft.clone();
+        *invalid["library"].pointer_mut(path).unwrap() = json!(value);
+        assert_eq!(
+            admin_json(
+                &admin,
+                "POST",
+                "/v1/decision-model/preview",
+                &owner,
+                Some(invalid)
+            )
+            .await
+            .0,
+            400
+        );
+    }
+    let preview = save_draft(&admin, &owner, draft).await;
+    assert_eq!(
+        preview["operations"][0]["plan_after"]["specialists"][0]["profile"]["input"],
+        "body"
+    );
+    for (value, status, total) in [(DESTRUCTIVE, 403, 1), (SAFE, 200, 3)] {
+        assert_eq!(
+            run(&agent, &key, "action", json!({"action":value})).await,
+            status
+        );
+        assert_eq!(calls.load(Ordering::Relaxed), total);
+    }
+    let activity = admin_json(&admin, "GET", ANALYTICS, &owner, None).await.1;
+    assert_eq!(activity["samples"][0]["stage"], "specialist.privacy");
+    assert_eq!(activity["samples"][2]["stage"], "specialist.operation");
+    model.abort();
+    let _ = model.await;
+    assert_eq!(
+        run(&agent, &key, "action", json!({"action":SAFE})).await,
+        503
+    );
+    assert_eq!(upstream.load(Ordering::Relaxed), 1);
+    server.abort();
 }

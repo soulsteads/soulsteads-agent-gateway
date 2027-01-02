@@ -62,13 +62,39 @@ pub(crate) struct Bindings {
     router: Option<RouterCredential>,
     api: Option<api::Binding>,
     local: Option<api::Binding>,
+    specialists: HashMap<String, Self>,
 }
 
 impl Bindings {
     pub(crate) fn from_environment(
         get: &impl Fn(&str) -> Option<String>,
     ) -> Result<Self, &'static str> {
+        let mut specialists = HashMap::new();
+        if let Some(names) = get("GATEWAY_DECISION_SPECIALISTS") {
+            for id in names.split(',') {
+                if !crate::policy::valid_name(id)
+                    || !id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+                    || specialists.len() >= 4
+                    || specialists.contains_key(id)
+                {
+                    return Err("Invalid specialist binding list.");
+                }
+                let prefix = format!("GATEWAY_DECISION_SPECIALIST_{}", id.to_ascii_uppercase());
+                let local = api::Binding::from_environment(get, &prefix)?
+                    .ok_or("A named private binding needs an exact HTTPS endpoint.")?;
+                specialists.insert(
+                    id.to_owned(),
+                    Self {
+                        local: Some(local),
+                        api: None,
+                        router: None,
+                        specialists: HashMap::new(),
+                    },
+                );
+            }
+        }
         Ok(Self {
+            specialists,
             router: RouterCredential::from_environment(get)?,
             api: api::Binding::from_environment(get, "GATEWAY_DECISION_API")?,
             local: api::Binding::from_environment(get, "GATEWAY_DECISION_LOCAL")?,
@@ -420,6 +446,40 @@ impl DecisionModel {
         })
     }
 
+    pub(crate) fn new_specialist(
+        config: ModelConfig,
+        bindings: &Bindings,
+        id: &str,
+        limit: usize,
+    ) -> Result<Self, &'static str> {
+        if config.threshold_percent.is_some() || !config.thresholds.is_empty() {
+            return Err("Specialist thresholds belong to the policy questions.");
+        }
+        let named = bindings.specialists.get(id);
+        if named.is_some() != config.endpoint.starts_with("https://") {
+            return Err("Use a named HTTPS binding or a loopback specialist.");
+        }
+        let mut model = Self::new(config, named.unwrap_or(bindings))?;
+        if !model.local
+            || !model.supports_questions()
+            || bindings
+                .api
+                .as_ref()
+                .is_some_and(|api| api.matches(model.endpoint.as_str()))
+        {
+            return Err("Specialists require a separate trusted local Decisions endpoint.");
+        }
+        model.slots = Semaphore::new(limit);
+        Ok(model)
+    }
+
+    pub(crate) async fn specialist(&self, input: Value, questions: &[Question]) -> Verdict {
+        if !self.local || !self.supports_questions() || questions.is_empty() {
+            return Verdict::Unavailable;
+        }
+        self.evaluate([None, None], input, questions).await
+    }
+
     pub(crate) fn supports_questions(&self) -> bool {
         matches!(self.backend, Backend::Decisions { .. })
     }
@@ -669,6 +729,7 @@ mod tests {
             router: Some(RouterCredential::new(endpoint, "synthetic-router-secret").unwrap()),
             api: None,
             local: None,
+            specialists: HashMap::new(),
         };
         let config = json!({
             "model":"route/decide","endpoint":endpoint,

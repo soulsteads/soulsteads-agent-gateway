@@ -10,7 +10,7 @@ struct Sample {
     request_id: String,
     route: String,
     revision: u64,
-    stage: &'static str,
+    stage: String,
     outcome: &'static str,
     elapsed_ms: u128,
     detected: bool,
@@ -26,17 +26,14 @@ impl Analytics {
         journal: Option<&crate::audit::Journal>,
         route: &str,
         revision: u64,
-        model: Option<&DecisionModel>,
+        source: Option<(&DecisionModel, &str)>,
         verdict: Verdict,
         started: Instant,
     ) -> Result<(), StatusCode> {
         let elapsed_ms = started.elapsed().as_millis();
         let outcome = verdict.label();
-        let stage = match model {
-            None => "scan",
-            Some(m) if m.local => "local",
-            Some(_) => "external",
-        };
+        let stage = source.map_or("scan", |(_, stage)| stage);
+        let model = source.map(|(model, _)| model);
         tracing::info!(route, stage, outcome, elapsed_ms, "request review");
         let Some(journal) = journal else {
             return Ok(());
@@ -48,6 +45,11 @@ impl Analytics {
             _ => StatusCode::OK,
         };
         let backend = model.map_or_else(|| "local-pii".into(), DecisionModel::audit_label);
+        let backend = if stage.starts_with("specialist.") || stage == "intent" {
+            format!("{backend} stage={stage}")
+        } else {
+            backend
+        };
         let prefix = if model.is_none() {
             "screening"
         } else {
@@ -68,7 +70,7 @@ impl Analytics {
             request_id: journal.id().to_owned(),
             route: route.to_owned(),
             revision,
-            stage,
+            stage: stage.to_string(),
             outcome,
             elapsed_ms,
             detected: matches!(
