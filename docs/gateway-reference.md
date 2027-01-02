@@ -33,7 +33,10 @@ Build the same `Dockerfile` with Docker or Podman. See [container setup and smok
 
 For first-owner setup, operator accounts, and editable agent request rules, see [the operator console guide](operator-console.md).
 
-Requires Rust, `curl`, `jq`, and `openssl`.
+Install Rust, `curl`, `jq` and `openssl`. For the sample `rust-repo` route, the
+Gateway host needs DNS and direct IPv4 HTTPS access to `api.github.com`.
+Gateway ignores environment HTTP proxies. A successful shell request through
+a corporate proxy only confirms connectivity through that proxy.
 
 ```sh
 export GATEWAY_ADMIN_KEY=$(openssl rand -hex 32)
@@ -58,6 +61,13 @@ printf 'Authorization: Bearer %s\n' "$GATEWAY_ADMIN_KEY" |
   curl -fsS -H @- -X DELETE "http://127.0.0.1:8081/v1/keys/$KEY_ID"
 unset AGENT_KEY KEY_ID
 ```
+
+Expect `"rust-lang/rust"` from the workload request. If `curl` reports HTTP 504
+and `jq` shows nothing, the upstream request timed out. Run the revocation
+and cleanup commands above even if the example failed. Check the host's DNS
+and permitted outbound connectivity with your network administrator before
+retrying. On a proxy-only network, use an approved test host with direct
+access. Changing the workload key cannot fix a connection timeout.
 
 - Keys can only narrow an agent's configured routes. They last 1–3,600 seconds, are returned once, and are stored as hashes in memory. Restart invalidates every key. Revocation denies requests not yet admitted for upstream dispatch; it does not cancel requests already in flight.
 - The admin listener defaults to `127.0.0.1:8081` and rejects non-loopback binds. The agent listener defaults to `127.0.0.1:8080`; override with `GATEWAY_AGENT_BIND` only in a controlled network. Loopback is not an identity boundary between local processes; don't run untrusted agents in the gateway's network namespace.
