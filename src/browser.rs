@@ -1,3 +1,4 @@
+mod action_review;
 mod personal;
 mod review;
 use crate::agent_tls::Identity;
@@ -50,6 +51,8 @@ struct Workload {
     signed_in_read: Option<String>,
     #[serde(default, deserialize_with = "crate::data_policy::present")]
     page_review: Option<review::PageReview>,
+    #[serde(default, deserialize_with = "crate::data_policy::present")]
+    action_review: Option<action_review::Policy>,
     #[serde(default)]
     inspect_only: bool,
     #[serde(default, deserialize_with = "crate::data_policy::present")]
@@ -205,6 +208,7 @@ struct Binding {
     workload: String,
     fingerprint: [u8; 32],
     grant_revision: i64,
+    elements: HashMap<String, (String, String)>,
     expires: Instant,
 }
 
@@ -400,6 +404,7 @@ impl BrowserService {
                 workload: identity.agent.to_string(),
                 fingerprint: identity.fingerprint(),
                 grant_revision,
+                elements: HashMap::new(),
                 expires: Instant::now() + BROWSER_TTL,
             },
         );
@@ -482,15 +487,7 @@ impl BrowserConfig {
                 );
             }
             let mut summary = if let Some(personal) = &slot.personal {
-                let policy = personal.policy(app, workload)?;
-                // Reusing a display name must not silently expand an old approval.
-                let digest = crate::fingerprint(policy.to_string().as_bytes());
-                slot.scope = Some(format!(
-                    "{}@{}",
-                    slot.site_id,
-                    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest)
-                ));
-                policy
+                personal.policy(app, workload)?
             } else if let Some(name) = &slot.signed_in_read {
                 json!({"mode":"signed_in_read","route":name,"destination":app.routes[name].url,"response":app.routes[name].data_policy.response})
             } else {
@@ -507,6 +504,14 @@ impl BrowserConfig {
                     );
                 }
                 summary["page_review"] = json!(config);
+            }
+            if let Some(config) = &slot.action_review {
+                config.validate(app, slot)?;
+                summary["action_review"] = json!(config);
+            }
+            if slot.personal.is_some() || slot.page_review.is_some() || slot.action_review.is_some()
+            {
+                // A change of task or reviewer requires a fresh browser grant.
                 let digest = crate::fingerprint(summary.to_string().as_bytes());
                 slot.scope = Some(format!(
                     "{}@{}",
@@ -866,6 +871,13 @@ impl Tools {
             .site_for(&identity.agent)
             .ok_or_else(denied)?;
         let personal = || workload.personal.as_ref().ok_or_else(denied);
+        let guard = action_review::Guard {
+            service,
+            workload: &workload,
+            identity: &identity,
+            id,
+            revision,
+        };
         let target = match action {
             Action::Worker(request) => {
                 let result = service
@@ -885,6 +897,7 @@ impl Tools {
                 if !personal()?.autofill.iter().any(|r| r == name) {
                     return Err(denied());
                 }
+                guard.route("browser.autofill", name).await?;
                 return crate::browser_route::execute(app, &identity, name, scope, revision, None)
                     .await
                     .map(output)
@@ -894,6 +907,7 @@ impl Tools {
                 if !personal()?.publish.iter().any(|r| r == name) {
                     return Err(denied());
                 }
+                guard.route("browser.publish", name).await?;
                 return crate::browser_route::execute(
                     app,
                     &identity,
@@ -908,7 +922,7 @@ impl Tools {
             }
         };
         let (base, html) = personal()?
-            .fetch(app, &identity, scope, revision, target)
+            .fetch(app, &identity, scope, revision, target, &guard)
             .await
             .map_err(|_| denied())?;
         let request = WorkerRequest::Render {
@@ -1186,6 +1200,7 @@ mod tests {
                     worker_peer: Some(Arc::new(WorkerPeer::bind(&socket).await.unwrap())),
                     signed_in_read: None,
                     page_review: None,
+                    action_review: None,
                     inspect_only: false,
                     personal: None,
                     scope: None,

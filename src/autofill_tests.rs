@@ -149,6 +149,63 @@ async fn toggle(admin: &Router, owner: &str, name: &str, enabled: bool) -> Statu
     .await
     .status()
 }
+
+struct Reviewer {
+    endpoint: String,
+    inputs: Arc<Mutex<Vec<Value>>>,
+    worker_actions: Arc<AtomicUsize>,
+    server: tokio::task::JoinHandle<()>,
+}
+
+impl Reviewer {
+    async fn start() -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/v1/decisions", listener.local_addr().unwrap());
+        let inputs = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let seen = inputs.clone();
+        let app = Router::new().route(
+            "/v1/decisions",
+            post(move |Json(request): Json<Value>| {
+                let seen = seen.clone();
+                async move {
+                    let envelope: Value = serde_json::from_str(request["input"].as_str().unwrap()).unwrap();
+                    assert_eq!(envelope["kind"], "browser_action");
+                    let input: Value = serde_json::from_str(envelope["content"].as_str().unwrap()).unwrap();
+                    assert_eq!(input["task"], "Research releases and publish the announcement");
+                    seen.lock().unwrap().push(input.clone());
+                    let proposal = &input["proposal"];
+                    if proposal["text"] == "unavailable" {
+                        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                    }
+                    if proposal["text"] == "malformed" {
+                        return Json(json!({"answers":[]})).into_response();
+                    }
+                    let out_of_scope = proposal["name"] == "Buy now" || proposal["query"] == "buy tickets";
+                    let uncertain = proposal["text"] == "uncertain";
+                    let private = proposal["text"] == "internal plans";
+                    Json(json!({"answers":[
+                        {"name":"uncertain","type":"predicate","probability":if uncertain {0.5} else {0.0}},
+                        {"name":"outside_task","type":"predicate","probability":if out_of_scope {0.6} else {0.0}},
+                        {"name":"private_disclosure","type":"predicate","probability":if private {0.7} else {0.0}}
+                    ]})).into_response()
+                }
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        Self {
+            endpoint,
+            inputs,
+            worker_actions: Arc::default(),
+            server,
+        }
+    }
+}
+impl Drop for Reviewer {
+    fn drop(&mut self) {
+        self.server.abort();
+    }
+}
+
 async fn signed_in_mcp(
     app: App,
     dir: &std::path::Path,
@@ -156,6 +213,7 @@ async fn signed_in_mcp(
     owner: &str,
     site: &Site,
     personal: bool,
+    reviewer: Option<&Reviewer>,
 ) {
     use rcgen::{
         BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
@@ -189,22 +247,37 @@ async fn signed_in_mcp(
     let browser_file = dir.join("browser.json");
     let worker_socket = dir.join("browser.sock");
     let mut worker = None;
-    let slot = if personal {
+    let mut slot = if personal {
+        let actions = reviewer
+            .map(|r| r.worker_actions.clone())
+            .unwrap_or_default();
         let socket = tokio::net::UnixListener::bind(&worker_socket).unwrap();
         let control = Router::new().route(
             "/v1/control",
-            post(|Json(request): Json<Value>| async move {
-                match request["op"].as_str().unwrap() {
-                    "open_personal" => Json(json!({"text":"","refs":[]})),
-                    "render" => {
-                        assert!(!request["base"].as_str().unwrap().contains('?'));
-                        Json(json!({"text":request["html"],"refs":[]}))
+            post(move |Json(request): Json<Value>| {
+                let actions = actions.clone();
+                async move {
+                    if matches!(request["op"].as_str(), Some("type" | "click")) {
+                        actions.fetch_add(1, Ordering::Relaxed);
                     }
-                    "click" if request["ref"] == "article" => {
-                        Json(json!({"link":format!("https://{HOST}/articles/intro#section")}))
+                    match request["op"].as_str().unwrap() {
+                        "open_personal" => Json(json!({"text":"","refs":[]})),
+                        "render" => {
+                            assert!(!request["base"].as_str().unwrap().contains('?'));
+                            Json(json!({"text":request["html"],"refs":[
+                                {"ref":"article","role":"link","name":"Article"},
+                                {"ref":"pay-ref","role":"button","name":"Buy now"},
+                                {"ref":"field-ref","role":"textbox","name":"Filter releases"}
+                            ]}))
+                        }
+                        "click" if request["ref"] == "article" => {
+                            Json(json!({"link":format!("https://{HOST}/articles/intro#section")}))
+                        }
+                        "click" => Json(json!({"link":format!("https://{HOST}/unlisted")})),
+                        "type" => Json(json!({"text":"Edited","refs":[]})),
+                        "close" => Json(json!({"closed":true})),
+                        _ => panic!("unexpected worker request"),
                     }
-                    "click" => Json(json!({"link":format!("https://{HOST}/unlisted")})),
-                    _ => panic!("unexpected worker request"),
                 }
             }),
         );
@@ -220,6 +293,12 @@ async fn signed_in_mcp(
     } else {
         json!({"site_id":"fixture","signed_in_read":"form"})
     };
+    if let Some(r) = reviewer {
+        slot["action_review"] = json!({"task":"Research releases and publish the announcement",
+            "reviewer":{"endpoint":r.endpoint,"model":"private","threshold_percent":60}});
+        slot["personal"]["search"]["query_pattern"] =
+            json!("release & notes|buy tickets|alex@example[.]test");
+    }
     std::fs::write(
         &browser_file,
         json!({"workloads":{"worker":slot}}).to_string(),
@@ -366,6 +445,57 @@ async fn signed_in_mcp(
                 .unwrap()["text"],
             "Guide"
         );
+        if let Some(r) = reviewer {
+            let seen = || r.inputs.lock().unwrap().len();
+            let initial = seen();
+            let before = r.worker_actions.load(Ordering::Relaxed);
+            for (tool, args) in [
+                (
+                    "search",
+                    json!({"browser_id":id,"query":"alex@example.test"}),
+                ),
+                (
+                    "type",
+                    json!({"browser_id":id,"element_ref":"field-ref","text":"alex@example.test"}),
+                ),
+                (
+                    "type",
+                    json!({"browser_id":id,"element_ref":"field-ref","text":"Bearer INERT_FIXTURE_ONLY"}),
+                ),
+                ("click", json!({"browser_id":id,"element_ref":"missing"})),
+            ] {
+                assert!(call(tool, args).await.is_none());
+            }
+            assert_eq!(seen(), initial);
+            assert!(
+                call("search", json!({"browser_id":id,"query":"buy tickets"}))
+                    .await
+                    .is_none()
+            );
+            assert!(
+                call("click", json!({"browser_id":id,"element_ref":"pay-ref"}))
+                    .await
+                    .is_none()
+            );
+            for text in ["internal plans", "uncertain", "malformed", "unavailable"] {
+                assert!(
+                    call(
+                        "type",
+                        json!({"browser_id":id,"element_ref":"field-ref","text":text})
+                    )
+                    .await
+                    .is_none()
+                );
+            }
+            assert_eq!(seen(), initial + 6);
+            assert_eq!(site.searches.load(Ordering::Relaxed), 0);
+            assert_eq!(r.worker_actions.load(Ordering::Relaxed), before);
+            let edit = json!({"browser_id":id,"element_ref":"field-ref","text":"stable"});
+            assert_eq!(call("type", edit.clone()).await.unwrap()["text"], "Edited");
+            assert!(call("type", edit).await.is_none());
+            assert_eq!(seen(), initial + 7);
+            assert_eq!(r.worker_actions.load(Ordering::Relaxed), before + 1);
+        }
         assert_eq!(
             call("search", json!({"browser_id":id,"query":"release & notes"}))
                 .await
@@ -555,6 +685,72 @@ async fn signed_in_mcp(
             tool["name"].as_str(),
             Some("publish" | "autofill" | "search")
         )));
+        if let Some(r) = reviewer {
+            let activity = body(
+                api(
+                    admin,
+                    "GET",
+                    "/v1/decision-model/analytics",
+                    Some(owner),
+                    None,
+                )
+                .await,
+            )
+            .await;
+            let events = activity["samples"].as_array().unwrap();
+            for (route, stage, outcome) in [
+                ("browser.search", "scan", "flagged"),
+                ("browser.type", "credentials", "flagged"),
+                ("browser.click", "browser", "flagged"),
+                ("browser.type", "browser", "unavailable"),
+                ("browser.type", "browser", "uncertain"),
+                ("browser.follow", "browser", "clear"),
+            ] {
+                assert!(events.iter().any(|event| event["route"] == route
+                    && event["stage"] == stage
+                    && event["outcome"] == outcome));
+            }
+            let metadata = activity.to_string();
+            for excluded in [
+                "Research releases",
+                "Buy now",
+                "internal plans",
+                "alex@example.test",
+                "INERT_FIXTURE_ONLY",
+            ] {
+                assert!(!metadata.contains(excluded));
+            }
+            let data = json!(*r.inputs.lock().unwrap()).to_string();
+            for excluded in [
+                "pay-ref",
+                "field-ref",
+                USER,
+                PASSWORD,
+                "alex@example.test",
+                "INERT_FIXTURE_ONLY",
+                "Released",
+                "operation-number",
+                "?q=",
+            ] {
+                assert!(!data.contains(excluded));
+            }
+            for expected in [
+                "browser.follow",
+                "browser.navigate",
+                "browser.search",
+                "publish",
+                "autofill",
+                "Buy now",
+                "Filter releases",
+            ] {
+                assert!(data.contains(expected), "{expected}");
+            }
+            r.server.abort();
+            assert_eq!(
+                call("close", json!({"browser_id":id})).await.unwrap()["closed"],
+                true
+            );
+        }
         worker.abort();
     }
     task.abort();
@@ -563,16 +759,22 @@ async fn signed_in_mcp(
 
 #[tokio::test]
 async fn vault_autofill_requires_enrollment_and_keeps_all_login_material_upstream() {
-    exercise_vault(false).await;
+    exercise_vault(false, false).await;
 }
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn personal_browser_enforces_search_publication_and_autofill_policy() {
-    exercise_vault(true).await;
+    exercise_vault(true, false).await;
 }
 
-async fn exercise_vault(personal: bool) {
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn browser_action_review_precedes_worker_and_provider_calls() {
+    exercise_vault(true, true).await;
+}
+
+async fn exercise_vault(personal: bool, review: bool) {
     let dir = TempDir::new();
     let socket = dir.0.join("socket");
     let site = Arc::new(Site::default());
@@ -624,6 +826,13 @@ async fn exercise_vault(personal: bool) {
     )
     .await;
     let mut cfg = settings(&socket);
+    let reviewer = if review {
+        let r = Reviewer::start().await;
+        cfg["decision_model"] = json!({"endpoint":r.endpoint,"model":"private"});
+        Some(r)
+    } else {
+        None
+    };
     if personal {
         cfg["routes"]["announce"] = json!({"method":"POST","url":format!("https://{HOST}/announce"),"approval":"off",
             "data_policy":{"request":{"message":["Released","Updated"]},"response":{"ok":[true]}}});
@@ -695,7 +904,16 @@ async fn exercise_vault(personal: bool) {
             403
         );
     }
-    signed_in_mcp(app, &dir.0, &admin, &owner, &site, personal).await;
+    signed_in_mcp(
+        app,
+        &dir.0,
+        &admin,
+        &owner,
+        &site,
+        personal,
+        reviewer.as_ref(),
+    )
+    .await;
     let audit = body(api(&admin, "GET", "/v1/audit?limit=500", Some(&owner), None).await)
         .await
         .to_string();
@@ -707,6 +925,9 @@ async fn exercise_vault(personal: bool) {
         "fixture-access",
         "release & notes",
         "Released",
+        "Research releases",
+        "internal plans",
+        "alex@example.test",
     ] {
         assert!(!audit.contains(value));
     }

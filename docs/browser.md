@@ -4,7 +4,7 @@
 
 Use personal browsers for controlled web research, with separate permission for public posting and vault-backed operations. An owner approves each workload certificate and browser policy.
 
-**On this page:** [Personal browsers](#set-up-a-personal-browser) · [What is supported](#what-is-supported) · [Configure the test deployment](#configure-the-test-deployment) · [Approve and revoke access](#approve-and-revoke-access) · [Inspect an Agent Computer workspace page](#inspect-an-agent-computer-workspace-page) · [Configure a signed-in read](#configure-a-signed-in-read) · [Connect Codex over stdio](#connect-codex-over-stdio) · [MCP operations](#mcp-operations) · [Verify locally](#verify-locally)
+**On this page:** [Personal browsers](#set-up-a-personal-browser) · [What is supported](#what-is-supported) · [Configure the test deployment](#configure-the-test-deployment) · [Approve and revoke access](#approve-and-revoke-access) · [Inspect an Agent Computer workspace page](#inspect-an-agent-computer-workspace-page) · [Configure a signed-in read](#configure-a-signed-in-read) · [Connect Codex over stdio](#connect-codex-over-stdio) · [Review actions](#review-actions-before-execution) · [MCP operations](#mcp-operations) · [Verify locally](#verify-locally)
 
 Gateway Browser runs a separate, temporary Chromium browser for each configured workload. A workload uses MCP tools to open an operator-selected site, read its visible text, interact with page elements by opaque reference, and close the browser. It does not get a Chromium debugging endpoint, direct worker access, or arbitrary URL or JavaScript tools.
 
@@ -194,6 +194,39 @@ tool_timeout_sec = 30
 ```
 
 Supply an HTTPS origin, not the full MCP URL. The adapter appends `/v1/browser/mcp` itself. If an action times out, inspect with `snapshot` before deciding whether to try it again; the adapter does not retry actions.
+
+## Review actions before execution
+
+Use this optional check for an interactive personal or fixed-site browser. For example, a researcher can compare prices while a local reviewer checks for attempts to buy, subscribe or disclose private information. Keep the route grants and site permissions narrow. A classifier can miss a risk or deny an appropriate action.
+
+1. In **Decision models**, enable and test a trusted local Decisions API. With a hosted primary model, configure the local first stage for this check.
+2. In the operator-owned browser configuration, add the following field inside the workload alongside `site_id`. Use the exact local endpoint and model. Describe the permitted task in one line of up to 1024 bytes. Keep credentials and private details out of the task.
+
+   ```json
+   "action_review": {
+     "task": "Compare flight prices to Tokyo. Do not book, subscribe or share contact details.",
+     "reviewer": {
+       "endpoint": "http://127.0.0.1:8000/v1/decisions",
+       "model": "local-review",
+       "threshold_percent": 60
+     }
+   }
+   ```
+
+3. Restart Gateway. Request access again and check the task, local recipient, threshold and inputs under **Agent browsers** before approval. Changing any of these settings changes the grant scope. MCP callers cannot supply or replace the task. Removing the setting also requires a restart and fresh approval.
+4. Try synthetic inputs on a test site. Type `alex@example.test` into a labeled text field. Expect a denial before typing and a local scan finding in **Decision models → Review activity**. Try an allowed filter. After a clear verdict the worker should return a new snapshot. Always use the newest references. If a link is denied after the worker resolves it, request a fresh snapshot.
+
+| Proposed action | Information available to the local reviewer in addition to the task, site ID and action |
+| --- | --- |
+| Open a fixed site | Site ID only. The worker owns the fixed URL. |
+| Click or type | Current element role and label, plus proposed text for typing |
+| Navigate or follow a personal link | Approved resource name and resolved destination. Links get a second check before the GET. |
+| Search | Search endpoint, resource name and proposed query |
+| Publish or autofill | Route name and host. Configure [route policies](decision-policies.md) separately for publication bodies and signed-in responses. |
+
+The gateway scans proposed inputs locally for common PII and credential patterns before contacting the reviewer. Other sensitive text can still reach that local model. The action check omits page bodies, opaque handles, form credentials and publication payloads. It asks about task scope and private disclosure. Either score at or above the configured threshold (1–100%), an uncertain or invalid answer, a changed reviewer or an outage denies the action. A clear result still requires the existing permissions and worker checks. Unlabeled controls and stale references are denied. Activity records the check outcome separately from execution.
+
+Opening a blank personal browser, taking a snapshot and closing a handle need no action verdict. Use [page screening](#screen-browser-pages) separately to check content before delivery. These checks add no submission, upload or download capability. A fixed-site click or keystroke can have immediate effects, so keep fixed-site tests isolated.
 
 ## MCP operations
 

@@ -42,6 +42,20 @@ struct Band {
 }
 
 impl Question {
+    pub(crate) fn blocking(
+        name: &'static str,
+        instructions: &'static str,
+        threshold_percent: u8,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            instructions: instructions.into(),
+            threshold_percent,
+            action: Action::Block,
+            bands: Vec::new(),
+        }
+    }
+
     pub(crate) fn may_require_approval(&self) -> bool {
         self.action == Action::Approval || self.bands.iter().any(|b| b.action == Action::Approval)
     }

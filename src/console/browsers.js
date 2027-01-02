@@ -46,6 +46,20 @@ function browserPolicy(policy, editing = false) {
     return true;
   }
   add('Browser', `${browserModes[policy.mode]} · ${policy.site_id}`);
+  function reviewer(config) {
+    return `${config.model} · ${config.endpoint} · block at ${config.threshold_percent}%`;
+  }
+  if (policy.action_review) {
+    add('Operator task', policy.action_review.task);
+    add('Before actions', reviewer(policy.action_review.reviewer));
+    add('Local review inputs', policy.mode === 'personal'
+      ? 'Task, site, control labels, typed text, destinations, searches and named operations. Publication bodies use route policies.'
+      : 'Task, site, control labels and typed text.');
+  }
+  if (policy.page_review) {
+    add('Before returning pages', reviewer(policy.page_review));
+    add('Local page inputs', 'Visible page text, roles and labels.');
+  }
   if (policy.mode === 'personal') {
     for (const [name, url] of Object.entries(policy.pages)) add(`Page · ${name}`, url, `pages:${name}`);
     for (const [name, url] of Object.entries(policy.follow)) add(`Follow · ${name}`, url, `follow:${name}`);
