@@ -42,6 +42,9 @@ struct Band {
 }
 
 impl Question {
+    pub(crate) fn may_require_approval(&self) -> bool {
+        self.action == Action::Approval || self.bands.iter().any(|b| b.action == Action::Approval)
+    }
     pub(super) fn outcome(&self, score: f64) -> Option<Action> {
         std::iter::once((self.threshold_percent, self.action))
             .chain(self.bands.iter().map(|b| (b.threshold_percent, b.action)))
@@ -89,9 +92,7 @@ impl Screening {
 
     pub(crate) fn may_require_approval(&self) -> bool {
         self.pii == Some(PiiAction::Approval)
-            || self.questions.iter().any(|q| {
-                q.action == Action::Approval || q.bands.iter().any(|b| b.action == Action::Approval)
-            })
+            || self.questions.iter().any(Question::may_require_approval)
     }
 }
 

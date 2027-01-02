@@ -25,6 +25,7 @@ use std::{
 
 mod library;
 mod shadow;
+mod specialists;
 
 const MAX_BYTES: usize = 96 * 1024;
 const HISTORY_PAGE: usize = 50;
@@ -47,6 +48,7 @@ pub(crate) struct Document {
 pub(crate) struct Active {
     source: Document,
     plans: library::Plans,
+    pub(crate) specialists: HashMap<String, DecisionModel>,
     shadow_model: Option<DecisionModel>,
     model: Option<DecisionModel>,
     local_first: Option<DecisionModel>,
@@ -139,7 +141,12 @@ impl Active {
                 "Use a local Chat Completions or Decisions reviewer followed by a separate external endpoint.",
             );
         }
+        let specialists = specialists::compile(&source.library.profiles, bindings)?;
+        if !specialists.is_empty() && model.is_none() {
+            return Err("Enable a classifier before adding specialists.");
+        }
         let mut active = Self {
+            specialists,
             plans: Default::default(),
             shadow_model: None,
             source,
@@ -607,6 +614,12 @@ async fn synthetic_test(active: &Active) -> Result<(bool, serde_json::Value), Ap
         passed &= ok;
         results["passed"] = json!(passed);
     }
+    for (id, model) in &active.specialists {
+        let (ok, probes) = test_stage(Some(model)).await?;
+        results["specialists"][id] = probes;
+        passed &= ok;
+    }
+    results["passed"] = json!(passed);
     Ok((passed, results))
 }
 
