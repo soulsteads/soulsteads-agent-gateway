@@ -25,7 +25,7 @@ impl Policy {
             .decision_settings
             .snapshot()
             .map_err(|_| "Cannot load action review settings.")?;
-        if !self.reviewer.matches(&active) {
+        if self.reviewer.read_only_percent.is_some() || !self.reviewer.matches(&active) {
             return Err("Browser action review requires a pinned local Decisions reviewer.");
         }
         Ok(())
@@ -308,6 +308,19 @@ mod tests {
             bad["action_review"]["reviewer"][field] = value;
             assert!(validate(bad).is_err());
         }
+        let mut invalid = slot.clone();
+        invalid["action_review"]["reviewer"]["read_only_percent"] = json!(25);
+        assert!(validate(invalid).is_err());
+        let mut pages = slot.clone();
+        pages["page_review"] = pages["action_review"]["reviewer"].clone();
+        for threshold in [0, 40, 41] {
+            pages["page_review"]["read_only_percent"] = json!(threshold);
+            assert!(validate(pages.clone()).is_err());
+        }
+        pages["page_review"]["read_only_percent"] = json!(20);
+        let restricted = validate(pages.clone()).unwrap();
+        pages["page_review"]["read_only_percent"] = json!(25);
+        assert_ne!(restricted, validate(pages).unwrap());
         slot["inspect_only"] = json!(true);
         assert!(validate(slot).is_err());
     }

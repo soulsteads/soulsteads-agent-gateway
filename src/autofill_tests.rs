@@ -154,6 +154,7 @@ struct Reviewer {
     endpoint: String,
     inputs: Arc<Mutex<Vec<Value>>>,
     worker_actions: Arc<AtomicUsize>,
+    page_score: Arc<AtomicUsize>,
     server: tokio::task::JoinHandle<()>,
 }
 
@@ -162,13 +163,27 @@ impl Reviewer {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}/v1/decisions", listener.local_addr().unwrap());
         let inputs = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let page_score = Arc::new(AtomicUsize::new(0));
+        let score = page_score.clone();
         let seen = inputs.clone();
         let app = Router::new().route(
             "/v1/decisions",
             post(move |Json(request): Json<Value>| {
                 let seen = seen.clone();
+                let score = score.clone();
                 async move {
                     let envelope: Value = serde_json::from_str(request["input"].as_str().unwrap()).unwrap();
+                    if envelope["kind"] == "browser_page" {
+                        let projected = envelope["content"].as_str().unwrap();
+                        assert!(!projected.contains("field-ref"));
+                        assert!(!projected.contains("pay-ref"));
+                        assert!(!projected.contains("Research releases"));
+                        let risk = score.load(Ordering::Relaxed) as f64 / 100.;
+                        return Json(json!({"answers":[
+                            {"name":"uncertain","type":"predicate","probability":0.0},
+                            {"name":"page_instruction","type":"predicate","probability":risk}
+                        ]})).into_response();
+                    }
                     assert_eq!(envelope["kind"], "browser_action");
                     let input: Value = serde_json::from_str(envelope["content"].as_str().unwrap()).unwrap();
                     assert_eq!(input["task"], "Research releases and publish the announcement");
@@ -196,6 +211,7 @@ impl Reviewer {
             endpoint,
             inputs,
             worker_actions: Arc::default(),
+            page_score,
             server,
         }
     }
@@ -262,6 +278,9 @@ async fn signed_in_mcp(
                     }
                     match request["op"].as_str().unwrap() {
                         "open_personal" => Json(json!({"text":"","refs":[]})),
+                        "snapshot" => Json(json!({"text":"Research notes","refs":[
+                            {"ref":"field-ref","role":"textbox","name":"Filter releases"}
+                        ]})),
                         "render" => {
                             assert!(!request["base"].as_str().unwrap().contains('?'));
                             Json(json!({"text":request["html"],"refs":[
@@ -294,6 +313,8 @@ async fn signed_in_mcp(
         json!({"site_id":"fixture","signed_in_read":"form"})
     };
     if let Some(r) = reviewer {
+        slot["page_review"] = json!({"endpoint":r.endpoint,"model":"private",
+            "read_only_percent":30,"threshold_percent":70});
         slot["action_review"] = json!({"task":"Research releases and publish the announcement",
             "reviewer":{"endpoint":r.endpoint,"model":"private","threshold_percent":60}});
         slot["personal"]["search"]["query_pattern"] =
@@ -588,6 +609,52 @@ async fn signed_in_mcp(
     );
     assert_eq!(site.resolutions.load(Ordering::Relaxed), resolutions + 1);
     if let Some(worker) = worker {
+        if let Some(r) = reviewer {
+            let id = &args["browser_id"];
+            let snapshot = || call("snapshot", json!({"browser_id":id}));
+            r.page_score.store(29, Ordering::Relaxed);
+            let normal = snapshot().await.unwrap();
+            assert_eq!(normal["refs"][0]["ref"], "field-ref");
+            assert!(normal.get("read_only").is_none());
+            r.page_score.store(30, Ordering::Relaxed);
+            let restricted = snapshot().await.unwrap();
+            assert_eq!(
+                restricted,
+                json!({"text":"Research notes","refs":[],"read_only":true})
+            );
+            r.page_score.store(0, Ordering::Relaxed);
+            assert_eq!(snapshot().await.unwrap(), restricted);
+            let before = r.inputs.lock().unwrap().len();
+            let actions = r.worker_actions.load(Ordering::Relaxed);
+            for (tool, params) in [
+                ("navigate", json!({"browser_id":id,"page":"guide"})),
+                ("search", json!({"browser_id":id,"query":"release & notes"})),
+                ("click", json!({"browser_id":id,"element_ref":"field-ref"})),
+                (
+                    "type",
+                    json!({"browser_id":id,"element_ref":"field-ref","text":"stable"}),
+                ),
+                ("autofill", args.clone()),
+                (
+                    "publish",
+                    json!({"browser_id":id,"route":"announce","operation_id":"operation-number-6","payload":{"message":"Released"}}),
+                ),
+            ] {
+                assert!(call(tool, params).await.is_none(), "{tool}");
+            }
+            assert_eq!(r.inputs.lock().unwrap().len(), before);
+            assert_eq!(r.worker_actions.load(Ordering::Relaxed), actions);
+            assert_eq!(
+                call("close", json!({"browser_id":id})).await.unwrap()["closed"],
+                true
+            );
+            let opened = call("open", json!({"site_id":"fixture"})).await.unwrap();
+            let next = json!({"browser_id":opened["browser_id"]});
+            r.page_score.store(70, Ordering::Relaxed);
+            assert!(call("snapshot", next.clone()).await.is_none());
+            r.page_score.store(0, Ordering::Relaxed);
+            assert!(call("snapshot", next).await.is_none());
+        }
         let policies =
             async || body(api(admin, "GET", "/v1/browser/policies", Some(owner), None).await).await;
         let original = policies().await;

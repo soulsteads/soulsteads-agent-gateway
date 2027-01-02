@@ -272,4 +272,27 @@ For a worker-based browser, add this optional setting inside the workload's brow
 }
 ```
 
-The reviewer sees bounded visible text, roles and names, which may contain sensitive data. It receives no raw HTML, worker handles, reference IDs or separate form values. A match, failed review or mismatched reviewer withholds the result and retires the browser handle. Open a fresh session. Never repeat a write just to recover its result. This check cannot undo a click. Signed-in reads use the route's [inbound policy](decision-policies.md#screen-read-results).
+The reviewer sees bounded visible text, roles and names, which may contain sensitive data. It receives no raw HTML, worker handles, reference IDs or separate form values. A score at or above the block threshold, failed review or mismatched reviewer withholds the result and retires the browser handle. Open a fresh session. Never repeat a write just to recover its result. This check cannot undo a click. Signed-in reads use the route's [inbound policy](decision-policies.md#screen-read-results).
+
+### Restrict a suspicious page to reading
+
+To keep a lower-risk page visible while preventing actions, add `read_only_percent` inside `page_review`. Choose a positive integer smaller than the block threshold. Omit it for the original allow-or-block behavior. Restart Gateway and review both thresholds under **Agent browsers** before approving the new scope.
+
+```json
+"page_review": {
+  "endpoint": "http://127.0.0.1:8000/v1/decisions",
+  "model": "local-review",
+  "read_only_percent": 30,
+  "threshold_percent": 70
+}
+```
+
+For a fresh handle and a valid, confident answer, this example has three outcomes.
+
+| Instruction risk | Browser result |
+| --- | --- |
+| Below 30% | The gateway returns the normal snapshot with element references. |
+| 30% to below 70% | The response includes `"read_only":true`, visible text and an empty `refs` array. Only `snapshot` and `close` remain available on the handle. |
+| 70% or above | The gateway withholds the result and retires the handle. |
+
+The restriction persists through later clear snapshots. Old references, navigation, searches, publication and autofill stay blocked. Close the browser and open a fresh handle to start over. Normal grant checks still apply. Read-only text may contain misleading instructions. This restriction applies to one browser handle. It does not restrict separate API grants or reverse actions already taken.
