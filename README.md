@@ -75,8 +75,8 @@ Both install the released CLI without cloning the repo. Next, [set up your polic
 
 ## Guides
 
-[Use Agent Manager for managed sign-in](docs/manager-sign-in.md)
-
+- [Use Agent Manager for managed sign-in](docs/manager-sign-in.md).
+- [Give an agent web search and page extraction](docs/web-research.md).
 - **Give an agent access:** [Request enrollment](.agents/skills/gateway-enrollment/SKILL.md) and [review access in the operator console](docs/operator-console.md).
 - **Try the agent browser:** Set up [personal browsers with search and publication controls](docs/browser.md#set-up-a-personal-browser), try a [fixed site](docs/browser.md#configure-the-test-deployment), or let an agent [inspect an offline Agent Computer workspace page](docs/browser.md#inspect-an-agent-computer-workspace-page).
 - **Connect an external service:** [Set up provider credentials or OAuth](docs/provider-custody.md), [browse supported read connectors](docs/connected-accounts.md), or [set up vault autofill](docs/vault-autofill.md) with the [Bitwarden plugin](docs/bitwarden-plugin.md).

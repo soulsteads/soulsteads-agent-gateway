@@ -58,6 +58,8 @@ struct RouteConfig {
     #[serde(default, deserialize_with = "crate::data_policy::present")]
     oauth_provider: Option<String>,
     #[serde(default, deserialize_with = "crate::data_policy::present")]
+    web: Option<crate::web::Spec>,
+    #[serde(default, deserialize_with = "crate::data_policy::present")]
     web_broker: Option<crate::web_broker::Config>,
     #[serde(default, deserialize_with = "crate::data_policy::present")]
     data_policy: Option<crate::data_policy::DataPolicy>,
@@ -84,6 +86,7 @@ pub(crate) struct Route {
     pub(crate) credential: Option<crate::credentials::Credential>,
     pub(crate) managed_credential: Option<crate::credentials::Managed>,
     pub(crate) oauth_provider: Option<String>,
+    pub(crate) web: Option<crate::web::Provider>,
     pub(crate) web_broker: Option<crate::web_broker::Broker>,
     pub(crate) data_policy: crate::data_policy::DataPolicy,
     pub(crate) approval_required: bool,
@@ -107,7 +110,8 @@ impl Route {
     pub(crate) fn permits_auto(&self) -> bool {
         !self.mandatory_approval
             && self.method != Method::DELETE
-            && (self.connection_operation.is_some()
+            && (self.web.is_some()
+                || self.connection_operation.is_some()
                 || self.posting.as_ref().is_some_and(|p| p.permits_auto())
                 || (self.data_policy.response.is_some()
                     && (self.method == Method::GET || self.data_policy.request.is_some())))
@@ -276,7 +280,33 @@ impl Config {
                 "DELETE" => Method::DELETE,
                 _ => return Err("unsupported route method"),
             };
-            let url = validate_target(&route.url)?;
+            let (url, web) = if let Some(spec) = route.web {
+                if method != Method::POST
+                    || route.posting.is_some()
+                    || route.wallet.is_some()
+                    || route.connection_operation.is_some()
+                    || route.adapter.is_some()
+                    || route.bearer_env.is_some()
+                    || route.openbao_credential.is_some()
+                    || route.oauth_provider.is_some()
+                    || route.web_broker.is_some()
+                    || route.consequential.is_some()
+                    || route.provider_idempotency_key
+                    || route.data_policy.is_some()
+                {
+                    return Err("web routes require POST and their own contracts and credentials");
+                }
+                let (url, provider) = spec.compile(
+                    &route.url,
+                    route
+                        .credential
+                        .as_ref()
+                        .and_then(|name| self.credentials.get(name)),
+                )?;
+                (url, Some(provider))
+            } else {
+                (validate_target(&route.url)?, None)
+            };
             let wallet_required = route.wallet.is_some();
             let typed = route.posting.is_some() || wallet_required;
             if typed {
@@ -433,7 +463,9 @@ impl Config {
             }
             let consequential = route.consequential.is_some();
             let (credential, managed_credential) = if let Some(name) = route.credential {
-                if route.bearer_env.is_some() || (data_policy.response.is_none() && !typed) {
+                if route.bearer_env.is_some()
+                    || (data_policy.response.is_none() && !typed && web.is_none())
+                {
                     return Err(
                         "named credentials require a response contract and cannot be combined with bearer_env",
                     );
@@ -492,7 +524,7 @@ impl Config {
                     plugins: route.plugins.bind(
                         &plugins,
                         &data_policy,
-                        route.connection_operation.is_some() || typed,
+                        route.connection_operation.is_some() || typed || web.is_some(),
                     )?,
                     posting,
                     wallet: route.wallet,
@@ -510,7 +542,11 @@ impl Config {
                         || route.approval.map_or(method != Method::GET, |mode| {
                             matches!(mode, ApprovalMode::Required)
                         }),
-                    domain_allowed: self.domains.permits(&url),
+                    domain_allowed: self.domains.permits(&url)
+                        || (web.is_some()
+                            && url.host_str() == Some("127.0.0.1")
+                            && self.domains.allow.is_none()),
+                    web,
                     screening: route.screening,
                     review: route.review,
                     method,

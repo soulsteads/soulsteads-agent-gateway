@@ -10,6 +10,8 @@ mod auto_decision;
 mod management;
 #[path = "production_tests.rs"]
 mod production;
+#[path = "web_tests.rs"]
+mod web_research;
 use axum::{Router, body::Body, http::Request, routing::any};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicUsize, Ordering};

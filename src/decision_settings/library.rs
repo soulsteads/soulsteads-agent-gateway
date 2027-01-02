@@ -301,17 +301,19 @@ impl Active {
                             ..Default::default()
                         });
                     if rule.direction == Direction::Inbound
+                        && route.web.is_none()
                         && route.connection_operation.is_none()
                         && (route.method != axum::http::Method::GET
                             || route.data_policy.response.is_none())
                     {
                         return Err(
-                            "Response review requires a contracted GET or a connected read.",
+                            "Response review requires a contracted GET, a connected read or web research.",
                         );
                     }
                     if let Some(event) = rule.event {
                         let read = route.method == axum::http::Method::GET
-                            || route.connection_operation.is_some();
+                            || route.connection_operation.is_some()
+                            || route.web.is_some();
                         if read != (event == crate::task::Event::SensitiveRead) {
                             return Err(
                                 "Mark a read as sensitive_read and a mutation as export or observe_export.",
