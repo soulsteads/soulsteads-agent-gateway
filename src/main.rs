@@ -724,7 +724,7 @@ async fn forward(
     }
     let mut approval_required = mode == policy::Mode::Approval;
     let review_policies = app.review_policies(&decision, &caller, route_name, mode);
-    let review_required = review_policies.iter().any(Option::is_some);
+
     if req.uri().query().is_some()
         || req.uri().scheme().is_some()
         || req.uri().authority().is_some()
@@ -732,6 +732,9 @@ async fn forward(
         return Err(StatusCode::BAD_REQUEST);
     }
     let route = app.routes.get(route_name).ok_or(StatusCode::FORBIDDEN)?;
+    let screening = decision.screening(route_name, route);
+    let questions = screening.map_or(&[][..], |s| s.questions.as_slice());
+    let review_required = review_policies.iter().any(Option::is_some) || !questions.is_empty();
     let revision = if route.consequential.is_some() {
         if app.accounts.is_none() {
             return Err(StatusCode::SERVICE_UNAVAILABLE);
@@ -766,7 +769,7 @@ async fn forward(
     }
     let limit = if approval_required || typed {
         approval::MAX_APPROVAL_BODY
-    } else if review_required {
+    } else if review_required || screening.is_some_and(|s| s.pii.is_some()) {
         MAX_REVIEW_BODY
     } else {
         MAX_REQUEST
@@ -789,7 +792,7 @@ async fn forward(
         }
     }
     let input_hash = fingerprint(&payload);
-    let payload = if let Some(contract) = &route.data_policy.request {
+    let mut payload = if let Some(contract) = &route.data_policy.request {
         if !json_type {
             return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE);
         }
@@ -803,6 +806,37 @@ async fn forward(
     } else {
         payload
     };
+    let mut needs_approval = approval_required;
+    if let Some(action) = screening.and_then(|s| s.pii) {
+        let started = Instant::now();
+        let verdict = decision::scan(action, &mut payload)?;
+        app.decision_settings
+            .analytics
+            .record(
+                journal.as_ref(),
+                route_name,
+                decision.revision(),
+                None,
+                verdict,
+                started,
+            )
+            .await?;
+        match verdict {
+            Verdict::Flagged => return Err(StatusCode::FORBIDDEN),
+            Verdict::Approval => needs_approval = true,
+            Verdict::Redacted => {
+                // The input and the actual outgoing representation must both satisfy the contract.
+                if let Some(contract) = &route.data_policy.request {
+                    payload = contract
+                        .normalize(&payload)
+                        .ok_or(StatusCode::UNPROCESSABLE_ENTITY)?
+                        .into();
+                }
+            }
+            Verdict::Clear | Verdict::Audit => {}
+            _ => return Err(StatusCode::SERVICE_UNAVAILABLE),
+        }
+    }
     if route
         .adapter
         .is_some_and(|adapter| !adapter.permits_input(&payload))
@@ -823,7 +857,11 @@ async fn forward(
         .map(|wallet| wallet.prepare(&payload, operation_id.as_deref()))
         .transpose()?;
     approval_required |= quote.is_some() || post.as_ref().is_some_and(|p| !p.automatic);
-    if !approval_required && approval_id.is_some() {
+    needs_approval |= approval_required;
+    if !approval_required
+        && approval_id.is_some()
+        && !screening.is_some_and(|s| s.may_require_approval())
+    {
         return Err(StatusCode::BAD_REQUEST);
     }
     // Review and bind the server-selected destination details as well as the original bytes.
@@ -882,15 +920,31 @@ async fn forward(
     } else {
         None
     };
+    // Bind a prompted approval to the original input AND screening revision.
+    // Receipts keep using the original input hash for idempotent replay.
+    let approval_hash = if screening.is_some() {
+        Sha256::new()
+            .chain_update(input_hash)
+            .chain_update(decision.revision().to_be_bytes())
+            .finalize()
+            .into()
+    } else {
+        input_hash
+    };
     let action = approval::Action {
         route: route_name,
         method: route.method.as_str(),
         destination: route.url.as_str(),
         body: preview.as_deref().unwrap_or(&payload),
-        input_hash,
+        input_hash: approval_hash,
         revision,
     };
-    if approval_required {
+    let check_or_request = || -> Result<Option<Response>, StatusCode> {
+        if let Some(permit) = &browser_route {
+            permit.require(app, identity.as_ref())?;
+            // A transient browser key cannot be reused for an approval retry.
+            return Err(StatusCode::FORBIDDEN);
+        }
         let keys = app
             .keys
             .lock()
@@ -921,57 +975,85 @@ async fn forward(
         if let Some(id) = &approval_id {
             approvals.check(id, fp, &action)?;
         } else {
-            return approvals.request(fp, &grant.agent, grant.expires, action);
+            return approvals
+                .request(fp, &grant.agent, grant.expires, &action)
+                .map(Some);
         }
+        Ok(None)
+    };
+    if (needs_approval || approval_id.is_some())
+        && let Some(pending) = check_or_request()?
+    {
+        return Ok(pending);
     }
     if review_required {
-        // A revoked or expired grant cannot send a just-buffered request to the classifier.
-        if let Some(identity) = &identity {
-            identity.require(&caller)?;
+        let stages = decision.stages(screening.is_some_and(|s| s.local_only));
+        if stages[1].is_none() {
+            return Err(StatusCode::SERVICE_UNAVAILABLE);
         }
-        app.authorize_route(fp, route_name)?;
-        if app.decision_settings.snapshot()?.revision() != decision.revision() {
-            return Err(StatusCode::CONFLICT);
-        }
-        let model = decision
-            .model
-            .as_ref()
-            .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
         let body = if payload.is_empty() {
             None
         } else {
             Some(std::str::from_utf8(&payload).map_err(|_| StatusCode::BAD_REQUEST)?)
         };
-        let verdict = model
-            .review(
-                review_policies,
-                route_name,
-                route.method.as_str(),
-                &route.url,
-                body,
-            )
-            .await;
-        tracing::info!(
-            route = route_name,
-            verdict = verdict.label(),
-            "request review"
-        );
-        let status = match verdict {
-            Verdict::Clear => StatusCode::OK,
-            Verdict::Flagged | Verdict::Uncertain => StatusCode::FORBIDDEN,
-            Verdict::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
-        };
-        if let Some(journal) = &journal {
-            journal
-                .review_versioned(
-                    format!("model.{}", verdict.label()),
-                    status,
-                    &format!("revision={} {}", decision.revision(), model.audit_label()),
+        for (index, model) in stages.into_iter().enumerate() {
+            let Some(model) = model else { continue };
+            if let Some(permit) = &browser_route {
+                permit.require(app, identity.as_ref())?;
+            }
+            if let Some(identity) = &identity {
+                identity.require(&caller)?;
+            }
+            app.authorize_route(fp, route_name)?;
+            if app.decision_settings.snapshot()?.revision() != decision.revision()
+                || app.mode(&caller, route_name) != mode
+            {
+                return Err(StatusCode::CONFLICT);
+            }
+            let mut policies = review_policies;
+            let mut local_guard;
+            if index == 0 {
+                // A local PII detection must never be forwarded to the second classifier.
+                local_guard = decision::ReviewPolicy {
+                    deny_on: [decision::Risk::Pii].into(),
+                };
+                if let Some(policy) = policies[0] {
+                    local_guard.deny_on.extend(&policy.deny_on);
+                }
+                policies[0] = Some(&local_guard);
+            }
+            let started = Instant::now();
+            let verdict = model
+                .review(
+                    policies,
+                    route_name,
+                    route.method.as_str(),
+                    &route.url,
+                    body,
+                    if index == 0 { &[] } else { questions },
+                )
+                .await;
+            app.decision_settings
+                .analytics
+                .record(
+                    journal.as_ref(),
+                    route_name,
+                    decision.revision(),
+                    Some(model),
+                    verdict,
+                    started,
                 )
                 .await?;
-        }
-        if !status.is_success() {
-            return Err(status);
+            match verdict {
+                Verdict::Flagged | Verdict::Uncertain => return Err(StatusCode::FORBIDDEN),
+                Verdict::Unavailable | Verdict::Redacted => {
+                    return Err(StatusCode::SERVICE_UNAVAILABLE);
+                }
+                Verdict::Approval if approval_id.is_none() => {
+                    return check_or_request()?.ok_or(StatusCode::FORBIDDEN);
+                }
+                Verdict::Clear | Verdict::Audit | Verdict::Approval => {}
+            }
         }
     }
     if !route.plugins.request.is_empty() {

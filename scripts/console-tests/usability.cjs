@@ -14,6 +14,7 @@ const dom = new JSDOM(readFileSync(join(root, 'index.html'), 'utf8'), {
   pretendToBeVisual: true,
 });
 const {window} = dom;
+window.structuredClone ??= structuredClone;
 const doc = window.document;
 const evaluate = script => window.eval(script);
 const $ = id => doc.getElementById(id);
@@ -31,6 +32,15 @@ window.fetch = async (url) => {
   switch (target.pathname) {
     case '/v1/auth/status': return json({mode: authModeFixture});
     case '/v1/connections': return json(connections);
+    case '/v1/decision-model/preview': return json({
+      model_changed:true, test_required:true, consent_token:'a'.repeat(32),
+      operations:[{agent:'fixture-agent', operation:'send', mode_before:'auto', mode_after:'auto',
+        reviewers:[['https://private.example.test/v1/decisions','local']]}]
+    });
+    case '/v1/decision-model/test': return json({
+      passed:true, safe:'clear', pii:'flagged', confidential:'flagged', destructive:'flagged',
+      local_first:{passed:true, safe:'clear', pii:'flagged', confidential:'flagged', destructive:'flagged'}
+    });
     case '/v1/rules/validate': return json({error: 'invalid regex'}, 422);
     case '/v1/rules/history/0':
       loadHistoryCalls++;
@@ -89,6 +99,32 @@ window.fetch = async (url) => {
   $('db-more').click();
   assert.equal(doc.querySelectorAll('.db-rows .db-rule').length, 10);
   assert.equal(doc.activeElement, doc.querySelectorAll('.db-rows .db-rule')[8]);
+
+  evaluate(`decisionOperations = [{agent:'fixture-agent',operation:'send',base_mode:'auto',mode:'auto',editable:true}];
+    loadDecisionDraft({revision:0, agent_reviews:{}, agent_auto:{}, decision_model:{
+      endpoint:'https://hosted.example.test/v1/decisions', model:'hosted', thresholds:{pii:25},
+      local_first:{endpoint:'https://private.example.test/v1/decisions', model:'local'}
+    },route_screening:{send:{local_only:true, pii:'redact', questions:[
+      {name:'embargo',instructions:'Under embargo?',threshold_percent:35,action:'approval'}
+    ]}}})`);
+  assert.equal(evaluate('collectDecisionDraft().decision_model.thresholds.pii'),25);
+  assert.equal(evaluate('collectDecisionDraft().decision_model.local_first.model'),'local');
+  assert.equal($('decision-scan').value,'redact');
+  assert.equal($('decision-questions').querySelector('select').value,'approval');
+  $('decision-preview').click();
+  await settle();
+  assert.match($('decision-impact').textContent,/private\.example\.test/);
+  assert.doesNotMatch($('decision-impact').textContent,/hosted\.example\.test/);
+  $('decision-test').click();
+  await settle();
+  assert.equal($('decision-apply').disabled,true);
+  $('decision-consent').click();
+  assert.equal($('decision-apply').disabled,false);
+  $('decision-local-only').click();
+  assert.equal($('decision-apply').disabled,true);
+  assert.equal($('decision-consent').checked,false);
+  assert.equal(evaluate('collectDecisionDraft().route_screening.send.local_only'),false);
+  evaluate('resetDecisionSettings()');
 
   window.fixtureBrowserPolicy = {
     mode:'personal', site_id:'review', scope:'review@fixture',

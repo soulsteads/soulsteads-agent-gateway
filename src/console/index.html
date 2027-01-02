@@ -206,7 +206,7 @@
             </details>
           </section>
           <section class="card" id="decision-admin" hidden>
-            <div class="page-heading"><div><h2>Decision models</h2><p>Choose a classifier and which automatic operations require review.</p></div></div>
+            <div class="page-heading"><div><h2>Decision models</h2><p>Choose how to screen each route and which requests need model review.</p></div></div>
             <div id="decision-active" class="surface decision-active" hidden>
               <div><span>Active classifier</span><strong id="decision-active-model"></strong></div>
               <span id="decision-revision" class="badge"></span>
@@ -220,7 +220,7 @@
                 <label for="decision-endpoint">Classifier endpoint</label>
                 <input class="decision-wide" id="decision-endpoint" type="url" maxlength="512" spellcheck="false" placeholder="http://127.0.0.1:8000/v1/chat/completions" aria-describedby="decision-endpoint-help">
                 <p id="decision-endpoint-help"></p>
-                <p>The classifier receives the full request body before it can block a send. Use a trusted local model if personal information must stay on your network.</p>
+                <p>Each classifier sees the body after local screening, including any remaining personal information. Use local classifiers only if the data must stay on your network.</p>
                 <label id="decision-model-label" for="decision-name">Model ID</label>
                 <input class="decision-wide" id="decision-name" type="text" maxlength="128" spellcheck="false">
                 <label for="decision-timeout">Timeout (ms)</label>
@@ -228,9 +228,28 @@
                 <div id="decision-threshold-row" hidden>
                   <label for="decision-threshold">Block selected risks at or above (%)</label>
                   <input id="decision-threshold" type="number" min="1" max="100" step="1" value="50">
+                  <details><summary>Override individual risk thresholds</summary>
+                    <p>Leave a field empty to use the default above.</p>
+                    <div class="decision-fields" id="decision-overrides"></div>
+                  </details>
                   <p>Lower values block more requests. Gateway also blocks when the model estimates at least a 50% chance that it lacks enough context.</p>
                 </div>
                 <label id="decision-thinking-row" class="check"><input id="decision-thinking" type="checkbox"> Disable thinking for compatible models</label>
+                <div id="decision-first-row">
+                  <label class="check"><input id="decision-first" type="checkbox"> Check locally before external review</label>
+                  <fieldset id="decision-first-fields" hidden>
+                    <legend>Local classifier</legend>
+                    <p>Use loopback or the server’s trusted private endpoint. A local PII flag stops external review. Local-only routes use this classifier alone.</p>
+                    <label>Local endpoint<input class="decision-wide" id="decision-first-url" type="url" maxlength="512" spellcheck="false" placeholder="http://127.0.0.1:8000/v1/decisions"></label>
+                    <div class="decision-fields">
+                      <label>Local model ID<input id="decision-first-name" maxlength="128" spellcheck="false"></label>
+                      <label>Local timeout (ms)<input id="decision-first-timeout" type="number" min="100" max="5000" value="2000"></label>
+                      <label id="decision-first-limit">Default threshold (%)<input id="decision-first-threshold" type="number" min="1" max="100" value="50"></label>
+                    </div>
+                    <div class="decision-fields" id="decision-first-overrides"></div>
+                    <label class="check" id="decision-first-thinking-row"><input type="checkbox" id="decision-first-thinking"> Disable thinking for compatible models</label>
+                  </fieldset>
+                </div>
                 <div id="decision-router-config" hidden>
                   <p>The gateway supplies the authentication token for its configured preview endpoint.</p>
                   <label for="decision-router-hash">Router configuration hash</label>
@@ -243,10 +262,33 @@
                 </div>
               </div>
             </fieldset>
+            <fieldset id="decision-screening" disabled>
+              <legend>Route screening</legend>
+              <p>These rules apply to every agent using the route, including requests with operator approval.</p>
+              <label>Route<select id="decision-route"></select></label>
+              <p id="decision-fixed" hidden>The server configuration fixes these settings.</p>
+              <fieldset id="decision-route-controls">
+                <legend>Before sending</legend>
+                <label class="check"><input type="checkbox" id="decision-local-only"> Local classifiers only</label>
+                <label>Local PII scan<select id="decision-scan">
+                  <option value="">Off</option><option value="block">Block</option><option value="redact">Redact matching values</option><option value="approval">Require approval</option><option value="audit">Audit only</option>
+                </select></label>
+                <p>The scan checks common contact, ID and card patterns before any model. Only block and redact prevent detected values from reaching reviewers after approval.</p>
+                <h4>Custom questions</h4>
+                <p>Each question triggers Decisions API review for this route. Use generic instructions without sensitive examples.</p>
+                <div id="decision-questions"></div>
+                <button type="button" class="secondary" id="decision-add-question">Add question</button>
+              </fieldset>
+            </fieldset>
             <h3>Agent operations</h3>
             <label for="decision-agent">Agent</label>
             <select id="decision-agent" disabled></select>
             <div id="decision-operations"></div>
+            <ul id="decision-impact" class="items" aria-label="Decision setting changes"></ul>
+            <div id="decision-confirmation" class="surface" hidden>
+              <p id="decision-recipients"></p>
+              <label class="check"><input type="checkbox" id="decision-consent"> I confirm the screening changes and authorize the listed reviewers to receive future request bodies, including any remaining personal information.</label>
+            </div>
             <div class="actions controls">
               <button id="decision-preview" type="button" class="secondary" disabled>Preview changes</button>
               <button id="decision-test" type="button" class="secondary" disabled>Run synthetic test</button>
@@ -256,7 +298,13 @@
             <p id="decision-status" role="status"></p>
             <div id="decision-storage" hidden></div>
             <ul id="decision-probes" class="items decision-probes" aria-label="Synthetic test results" hidden></ul>
-            <ul id="decision-impact" class="items" aria-label="Decision setting changes"></ul>
+            <details id="decision-analytics">
+              <summary>Review activity</summary>
+              <p>Last 200 screening and model checks since restart. A request can have several checks. Feedback has no effect on policy.</p>
+              <button type="button" id="decision-refresh-analytics" class="secondary">Refresh activity</button>
+              <p id="decision-stats" role="status"></p>
+              <ul id="decision-samples" class="items" aria-label="Recent checks"></ul>
+            </details>
             <details id="decision-history" hidden>
               <summary>Revision history</summary>
               <label for="decision-history-revision">Previous revision</label>

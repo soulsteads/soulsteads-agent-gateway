@@ -129,7 +129,8 @@ function dashboardDetails(agent,route,mode) {
   }
   if (route.wallet) field('Stripe Checkout',checkoutPolicy(route.wallet));
   if (mode==='approval') field('Required approval',route.consequential?'Two distinct operators':'One operator');
-  if (mode==='auto' && agent.reviewed_routes.includes(route.name)) field('Model review','Required before dispatch');
+  if (route.pii_scan) field('Local PII scan',route.pii_scan);
+  if (agent.reviewed_routes.includes(route.name)) field('Model review',route.local_only ? 'Local only' : 'Required before dispatch');
   if (route.consequential) field('Daily limits',route.consequential.operation_daily_limit+' for this operation · '+route.consequential.account_daily_limit+' for '+route.consequential.account);
   if (route.has_credentials) field('Authentication',route.vault_autofill ? 'Bitwarden · requires owner-enabled autofill' : 'Provider credential managed by gateway');
   if (route.request_contract || route.response_contract) field('Contract',[route.request_contract&&'Request validated',route.response_contract&&'Response constrained'].filter(Boolean).join(' · '));

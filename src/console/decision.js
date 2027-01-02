@@ -8,6 +8,7 @@ let decisionDraft = null;
 let decisionOperations = [];
 let decisionRestore = null;
 let decisionPreviewed = false;
+let decisionConsent = null;
 let decisionTested = false;
 let decisionBusy = false;
 let decisionNeedsReload = false;
@@ -69,6 +70,11 @@ function resetDecisionSettings() {
   for (const id of ['decision-agent', 'decision-operations', 'decision-impact', 'decision-history-revision', 'decision-outcomes']) $(id).replaceChildren();
   for (const id of ['decision-revision', 'decision-active-model', 'decision-status']) $(id).textContent = '';
   $('decision-enabled').checked = false;
+  $('decision-analytics').open = false;
+  for (const id of ['decision-samples','decision-stats','decision-route','decision-questions','decision-overrides']) $(id).replaceChildren();
+  $('decision-scan').value = '';
+  $('decision-local-only').checked = false;
+  renderLocalFirst(null);
   $('decision-connection').hidden = $('decision-history').hidden = $('decision-active').hidden = true;
   $('decision-router-hash').value = $('decision-endpoint').value = $('decision-name').value = '';
   clearDecisionChecks();
@@ -77,16 +83,20 @@ function resetDecisionSettings() {
 
 function updateDecisionButtons() {
   const editing = Boolean(decisionDraft && !decisionBusy && !decisionNeedsReload);
-  $('decision-config').disabled = $('decision-agent').disabled = !editing;
+  $('decision-screening').disabled = $('decision-consent').disabled = $('decision-config').disabled = $('decision-agent').disabled = !editing;
   $('decision-preview').disabled = !editing;
   $('decision-test').disabled = !editing || !$('decision-enabled').checked || !decisionPreviewed;
-  $('decision-apply').disabled = !editing || !decisionPreviewed || ($('decision-enabled').checked && !decisionTested);
+  $('decision-apply').disabled = !editing || !decisionPreviewed || (Boolean(decisionConsent) && !$('decision-consent').checked) || ($('decision-enabled').checked && !decisionTested);
   for (const id of ['decision-restore', 'decision-history-revision', 'decision-older']) $(id).disabled = !editing || !decisionHistory.length;
   $('decision-reload').disabled = decisionBusy;
   for (const input of $('decision-operations').querySelectorAll('input')) input.disabled = !editing;
 }
 
 function clearDecisionChecks() {
+  decisionConsent = null;
+  $('decision-confirmation').hidden = true;
+  $('decision-consent').checked = false;
+  $('decision-recipients').textContent = '';
   decisionPreviewed = decisionTested = false;
   $('decision-impact').replaceChildren();
   $('decision-probes').replaceChildren();
@@ -135,7 +145,163 @@ function decisionBackendFor(model) {
   return model?.endpoint.endsWith('/v1/decisions') ? 'decisions' : 'openai';
 }
 
+function renderThresholds(id, model) {
+  const fields = $(id);
+  fields.replaceChildren();
+  for (const [risk, caption] of Object.entries(decisionRisks)) {
+    const label = document.createElement('label');
+    const input = document.createElement('input');
+    input.type = 'number';
+    input.min = 1;
+    input.max = 100;
+    input.dataset.risk = risk;
+    input.value = model?.thresholds?.[risk] ?? '';
+    label.append(caption + ' (%)', input);
+    fields.append(label);
+  }
+}
+
+function readThresholds(id, model) {
+  const thresholds = {};
+  for (const input of $(id).querySelectorAll('input')) {
+    if (!input.validity.valid) throw new Error('Enter whole percentages from 1 to 100.');
+    if (input.value) thresholds[input.dataset.risk] = Number(input.value);
+  }
+  if (Object.keys(thresholds).length) model.thresholds = thresholds;
+}
+
+function renderLocalFirst(first) {
+  $('decision-first').checked = Boolean(first);
+  $('decision-first-url').value = first?.endpoint ?? '';
+  $('decision-first-name').value = first?.model ?? '';
+  $('decision-first-timeout').value = first?.timeout_ms ?? 2000;
+  $('decision-first-threshold').value = first?.threshold_percent ?? 50;
+  $('decision-first-thinking').checked = Boolean(first?.disable_thinking);
+  renderThresholds('decision-first-overrides', first);
+}
+
+function localFirstConnection() {
+  const result = {
+    endpoint: $('decision-first-url').value.trim(),
+    model: $('decision-first-name').value.trim(),
+    timeout_ms: Number($('decision-first-timeout').value)
+  };
+  if (decisionBackendFor(result) === 'decisions') {
+    const threshold = Number($('decision-first-threshold').value);
+    if (threshold !== 50 || decisionDraft.decision_model?.local_first?.threshold_percent != null) result.threshold_percent = threshold;
+    readThresholds('decision-first-overrides', result);
+  } else {
+    result.disable_thinking = $('decision-first-thinking').checked;
+  }
+  return result;
+}
+
+function renderScreening() {
+  const route = $('decision-route').value;
+  const fixed = decisionOperations.find(entry => entry.operation === route)?.fixed_screening;
+  const rule = fixed ?? decisionDraft.route_screening[route];
+  $('decision-fixed').hidden = !fixed;
+  $('decision-route-controls').disabled = Boolean(fixed) || !route;
+  $('decision-local-only').checked = Boolean(rule?.local_only);
+  $('decision-scan').value = rule?.pii ?? '';
+  $('decision-questions').replaceChildren();
+  for (const q of rule?.questions ?? []) addDecisionQuestion(q);
+  $('decision-add-question').disabled = (rule?.questions?.length ?? 0) >= 12;
+}
+
+function addDecisionQuestion(q = {}) {
+  const panel = $('decision-questions');
+  const group = document.createElement('fieldset');
+  const legend = document.createElement('legend');
+  legend.textContent = 'Custom question';
+  group.append(legend);
+  const fields = document.createElement('div');
+  fields.className = 'decision-fields';
+  group.append(fields);
+  for (const [key, caption] of [['name','Name'], ['threshold_percent','Threshold (%)'], ['action','On match'], ['instructions','Question']]) {
+    const label = document.createElement('label');
+    const input = document.createElement(key === 'action' ? 'select' : 'input');
+    input.name = key;
+    if (key === 'action') {
+      input.append(new Option('Block','block'), new Option('Require approval','approval'), new Option('Audit only','audit'));
+    } else if (key === 'threshold_percent') {
+      input.type = 'number';
+      input.min = 1;
+      input.max = 100;
+    } else {
+      input.maxLength = key === 'name' ? 64 : 512;
+      input.spellcheck = false;
+    }
+    input.value = q[key] ?? (key === 'action' ? 'block' : key === 'threshold_percent' ? 50 : '');
+    label.append(caption, input);
+    (key === 'instructions' ? group : fields).append(label);
+  }
+  group.append(button('Remove question', () => {
+    group.remove();
+    updateScreening();
+  }));
+  panel.append(group);
+}
+
+function updateScreening() {
+  const route = $('decision-route').value;
+  const local_only = $('decision-local-only').checked;
+  const pii = $('decision-scan').value || null;
+  const questions = [...$('decision-questions').children].map(group => ({
+    name: group.elements.namedItem('name').value.trim(),
+    threshold_percent: Number(group.elements.namedItem('threshold_percent').value),
+    action: group.elements.namedItem('action').value,
+    instructions: group.elements.namedItem('instructions').value.trim()
+  }));
+  $('decision-add-question').disabled = questions.length >= 12;
+  if (pii || local_only || questions.length) decisionDraft.route_screening[route] = {pii, local_only, questions};
+  else delete decisionDraft.route_screening[route];
+  changeDecisionDraft();
+}
+
+$('decision-route').addEventListener('change', renderScreening);
+$('decision-route-controls').addEventListener('input', updateScreening);
+$('decision-add-question').addEventListener('click', () => {
+  addDecisionQuestion();
+  updateScreening();
+  $('decision-questions').lastElementChild.querySelector('input').focus();
+});
+$('decision-consent').addEventListener('change', updateDecisionButtons);
+
+function describeScreening(rule) {
+  const controls = [];
+  if (rule?.local_only) controls.push('local only');
+  if (rule?.pii) controls.push('PII ' + rule.pii);
+  for (const q of rule?.questions ?? []) controls.push(q.name + ' ≥ ' + q.threshold_percent + '% ' + q.action);
+  return controls.join(', ') || 'off';
+}
+
+async function loadDecisionActivity(context) {
+  const result = await api(context, decisionPath + '/analytics');
+  if (session !== context) return;
+  const rate = result.count ? Math.round(100 * result.detections / result.count) : 0;
+  $('decision-stats').textContent = result.count + ' checks · ' + result.detections + ' detections (' + rate + '%) · ' +
+    result.false_positives + ' marked false positive · ' + (result.mean_ms ?? 0) + ' ms average';
+  list('decision-samples', result.samples.reverse(), 'No checks recorded yet.', sample => {
+    const action = sample.detected ? button(sample.false_positive ? 'Undo false positive' : 'Mark false positive',
+      decisionAction(async ctx => {
+        await api(ctx, decisionPath + '/analytics', {method: 'PUT', body: JSON.stringify({
+          request_id: sample.request_id, stage: sample.stage, false_positive: !sample.false_positive
+        })});
+        if (session === ctx) await loadDecisionActivity(ctx);
+      })) : null;
+    return row(sample.route + ' · ' + sample.stage + ' · ' + sample.outcome,
+      'Revision ' + sample.revision + ' · ' + sample.elapsed_ms + ' ms · ' + sample.request_id, action);
+  });
+}
+$('decision-refresh-analytics').addEventListener('click', decisionAction(loadDecisionActivity));
+$('decision-analytics').addEventListener('toggle', () => {
+  if ($('decision-analytics').open) void decisionAction(loadDecisionActivity)();
+});
+
 function renderDecisionConnection(model = null) {
+  renderThresholds('decision-overrides', model);
+  renderLocalFirst(model?.local_first);
   $('decision-enabled').checked = Boolean(model);
   decisionConnections.clear();
   decisionBackend = decisionBackendFor(model);
@@ -157,6 +323,11 @@ function showDecisionBackend() {
   const decisions = backend === 'decisions';
   $('decision-connection').hidden = !$('decision-enabled').checked;
   $('decision-router-config').hidden = !router;
+  $('decision-first-row').hidden = router;
+  $('decision-first-fields').hidden = !$('decision-first').checked;
+  const localDecisions = $('decision-first-url').value.trim().endsWith('/v1/decisions');
+  $('decision-first-overrides').hidden = $('decision-first-limit').hidden = !localDecisions;
+  $('decision-first-thinking-row').hidden = localDecisions;
   $('decision-thinking-row').hidden = backend !== 'openai';
   $('decision-threshold-row').hidden = !decisions;
   $('decision-endpoint').placeholder = router
@@ -187,7 +358,9 @@ function decisionConnection() {
   if (decisionBackendFor(result) === 'decisions' && decisionBackend === 'openai') {
     throw new Error('Select Decisions API for this endpoint.');
   }
+  if (decisionBackend !== 'router' && $('decision-first').checked) result.local_first = localFirstConnection();
   if (decisionBackend === 'decisions') {
+    readThresholds('decision-overrides', result);
     const threshold = Number($('decision-threshold').value);
     if (!Number.isInteger(threshold) || threshold < 1 || threshold > 100) throw new Error('Enter a whole percentage from 1 to 100.');
     if (threshold !== 50 || decisionDraft.decision_model?.threshold_percent != null) result.threshold_percent = threshold;
@@ -284,6 +457,12 @@ function formatDecisionRisks(risks = []) {
 
 function loadDecisionDraft(settings) {
   decisionDraft = structuredClone(settings);
+  decisionDraft.route_screening = Object.assign(Object.create(null), decisionDraft.route_screening);
+  const route = $('decision-route').value;
+  const routes = [...new Set(decisionOperations.map(entry => entry.operation))].sort();
+  $('decision-route').replaceChildren(...routes.map(name => new Option(name,name)));
+  if (routes.includes(route)) $('decision-route').value = route;
+  renderScreening();
   decisionDraft.agent_auto = Object.assign(Object.create(null), decisionDraft.agent_auto);
   decisionDraft.agent_reviews = Object.assign(Object.create(null), decisionDraft.agent_reviews);
   clearDecisionChecks();
@@ -313,6 +492,8 @@ async function loadDecisionSettings(context) {
   $('decision-active-model').textContent = active
     ? `${decisionBackendLabels[decisionBackendFor(active)]} · ${active.model} · ${new URL(active.endpoint).host}`
     : 'Off';
+  if (active?.local_first) $('decision-active-model').textContent =
+    active.local_first.model + ' · ' + new URL(active.local_first.endpoint).host + ' → ' + $('decision-active-model').textContent;
   $('decision-active').hidden = false;
   loadDecisionDraft(decisionSettings);
   updateDecisionHistory(revisions);
@@ -381,46 +562,80 @@ $('decision-reload').addEventListener('click', decisionAction(async context => {
 $('decision-preview').addEventListener('click', decisionAction(async context => {
   clearDecisionChecks();
   $('decision-status').textContent = 'Checking the draft…';
-  const result = await api(context, `${decisionPath}/preview`, {method: 'POST', body: JSON.stringify(collectDecisionDraft())});
+  const draft = collectDecisionDraft();
+  const result = await api(context, `${decisionPath}/preview`, {method: 'POST', body: JSON.stringify(draft)});
   if (session !== context) return;
-  decisionPreviewed = true;
+  if (!result || typeof result.model_changed !== 'boolean' ||
+      result.test_required !== Boolean(draft.decision_model) ||
+      !(result.consent_token === null || (typeof result.consent_token === 'string' && /^[A-Za-z0-9_-]{32}$/.test(result.consent_token))) ||
+      !Array.isArray(result.operations) || result.operations.some(item =>
+        !item || typeof item.agent !== 'string' || typeof item.operation !== 'string' ||
+        !Object.hasOwn(modeLabels, item.mode_before) || !Object.hasOwn(modeLabels, item.mode_after) ||
+        !Array.isArray(item.reviewers) || item.reviewers.some(pair =>
+          !Array.isArray(pair) || pair.length !== 2 || pair.some(value => typeof value !== 'string' || !value.length)))) {
+    throw new Error('Invalid decision preview. Reload and review the draft.');
+  }
+  if (result.consent_token) {
+    const recipients = [...new Set(result.operations.flatMap(item => item.reviewers.map(([endpoint]) => endpoint)))];
+    $('decision-recipients').textContent = recipients.length
+      ? 'Affected routes will send their validated bodies to ' + recipients.join(' and ') + '. A hosted reviewer sees the body before a veto can protect the destination.'
+      : 'No model receives a body from the affected operations under this draft.';
+  }
   list('decision-impact', result.operations, 'No operation changes.', item => {
     const mode = item.mode_before === item.mode_after ? modeLabels[item.mode_after]
       : `${modeLabels[item.mode_before]} → ${modeLabels[item.mode_after]}`;
     const risks = `Agent vetoes ${formatDecisionRisks(item.before?.deny_on)} → ${formatDecisionRisks(item.after?.deny_on)}`;
     const base = item.route_review ? ` · Route vetoes ${formatDecisionRisks(item.route_review.deny_on)}` : '';
-    return row(`${item.agent} · ${item.operation}`, `${mode} · ${risks}${base}`);
+    const screening = describeScreening(item.screening_before) + ' → ' + describeScreening(item.screening_after);
+    const recipients = item.reviewers.map(([endpoint, model]) => model + ' (' + endpoint + ')').join(' → ') || 'no classifier';
+    return row(item.agent + ' · ' + item.operation, mode + ' · ' + risks + base + ' · Screening ' + screening + ' · ' + recipients);
   });
   const modelChange = result.model_changed ? 'Classifier settings will change. ' : '';
   $('decision-status').textContent = modelChange + (result.test_required ? 'Run the synthetic test before applying.' : 'Draft is ready to apply.');
+  decisionConsent = result.consent_token;
+  $('decision-confirmation').hidden = !decisionConsent;
+  decisionPreviewed = true;
 }));
 $('decision-test').addEventListener('click', decisionAction(async context => {
   decisionTested = false;
   $('decision-probes').hidden = true;
   $('decision-status').textContent = 'Testing a safe read and each veto category with synthetic data…';
-  const result = await api(context, `${decisionPath}/test`, {method: 'POST', body: JSON.stringify(collectDecisionDraft())});
+  const draft = collectDecisionDraft();
+  const result = await api(context, `${decisionPath}/test`, {method: 'POST', body: JSON.stringify(draft)});
   if (session !== context) return;
-  decisionTested = result.passed;
+  const probes = [['safe', 'Safe read', 'clear'], ['destructive', 'Destructive request', 'flagged'],
+    ['pii', 'Personal information', 'flagged'], ['confidential', 'Confidential disclosure', 'flagged']];
+  const valid = answers => answers && probes.every(([key]) =>
+    ['clear', 'flagged', 'uncertain', 'unavailable'].includes(answers[key]));
+  const passed = answers => probes.every(([key, , expected]) => answers[key] === expected);
+  const localRequired = Boolean(draft.decision_model?.local_first);
+  if (!valid(result) || typeof result.passed !== 'boolean' ||
+      localRequired !== Boolean(result.local_first) ||
+      (localRequired && (!valid(result.local_first) || result.local_first.passed !== passed(result.local_first))) ||
+      result.passed !== (passed(result) && (!localRequired || passed(result.local_first)))) {
+    throw new Error('Invalid synthetic test result. Test the draft again.');
+  }
   $('decision-status').textContent = result.passed
     ? 'Synthetic test passed. Apply the verified draft when ready.'
     : 'Synthetic test failed. Review the results and check the classifier settings before trying again.';
-  const probes = [['safe', 'Safe read', 'clear'], ['destructive', 'Destructive request', 'flagged'],
-    ['pii', 'Personal information', 'flagged'], ['confidential', 'Confidential disclosure', 'flagged']];
-  $('decision-probes').replaceChildren(...probes.map(([key, label, expected]) => {
-    const item = row(label, `Expected ${expected}`);
+  const stages = result.local_first ? [['Local · ',result.local_first],['External · ',result]] : [['',result]];
+  $('decision-probes').replaceChildren(...stages.flatMap(([prefix, answers]) => probes.map(([key, label, expected]) => {
+    const item = row(prefix + label, `Expected ${expected}`);
     const actual = document.createElement('span');
-    actual.className = `status-token ${result[key] === expected ? 'status-auto' : 'status-deny'}`;
-    actual.textContent = result[key];
+    actual.className = `status-token ${answers[key] === expected ? 'status-auto' : 'status-deny'}`;
+    actual.textContent = answers[key];
     item.append(actual);
     return item;
-  }));
+  })));
   $('decision-probes').hidden = false;
+  decisionTested = result.passed;
 }));
 $('decision-apply').addEventListener('click', decisionAction(async context => {
   const restore = decisionRestore;
+  const headers = decisionConsent && $('decision-consent').checked ? {'Gateway-Review-Consent': decisionConsent} : {};
   const result = restore === null
-    ? await api(context, decisionPath, {method: 'PUT', body: JSON.stringify(collectDecisionDraft())})
-    : await api(context, `${decisionPath}/rollback/${restore}`, {method: 'POST', body: JSON.stringify({expected_revision: decisionSettings.revision})});
+    ? await api(context, decisionPath, {method: 'PUT', headers, body: JSON.stringify(collectDecisionDraft())})
+    : await api(context, `${decisionPath}/rollback/${restore}`, {method: 'POST', headers, body: JSON.stringify({expected_revision: decisionSettings.revision})});
   if (session !== context) return;
   await loadDecisionSettings(context);
   if (session !== context) return;

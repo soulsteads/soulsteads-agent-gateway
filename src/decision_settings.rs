@@ -1,7 +1,9 @@
 //! Owner-managed classifier settings. Route policy still determines where requests can go.
 use crate::{
     App,
-    decision::{AgentReviews, Bindings, DecisionModel, ModelConfig, ReviewPolicy, Risk, Verdict},
+    decision::{
+        AgentReviews, Bindings, DecisionModel, ModelConfig, ReviewPolicy, Risk, Screening, Verdict,
+    },
     no_store,
     operators::Store,
     policy::{self, AgentModes, Agents, Mode, Routes},
@@ -33,11 +35,14 @@ pub(crate) struct Document {
     agent_reviews: AgentReviews,
     #[serde(default)]
     agent_auto: HashMap<String, HashSet<String>>,
+    #[serde(default)]
+    route_screening: HashMap<String, Screening>,
 }
 
 pub(crate) struct Active {
     source: Document,
-    pub(crate) model: Option<DecisionModel>,
+    model: Option<DecisionModel>,
+    local_first: Option<DecisionModel>,
 }
 
 impl Active {
@@ -55,6 +60,7 @@ impl Active {
                 decision_model,
                 agent_reviews,
                 agent_auto: HashMap::new(),
+                route_screening: HashMap::new(),
             },
             routes,
             agents,
@@ -109,12 +115,104 @@ impl Active {
             &effective_modes,
             source.decision_model.is_some(),
         )?;
-        let model = source
-            .decision_model
-            .clone()
-            .map(|config| DecisionModel::new(config, bindings))
+        let mut config = source.decision_model.clone();
+        let local_first = config
+            .as_mut()
+            .and_then(|c| c.local_first.take())
+            .map(|c| DecisionModel::new(*c, bindings))
             .transpose()?;
-        Ok(Self { source, model })
+        let model = config
+            .map(|c| DecisionModel::new(c, bindings))
+            .transpose()?;
+        if let Some(first) = &local_first
+            && (!first.supports_local_first() || model.as_ref().is_none_or(|m| m.local))
+        {
+            return Err(
+                "Use a local Chat Completions or Decisions reviewer followed by a separate external endpoint.",
+            );
+        }
+        let active = Self {
+            source,
+            model,
+            local_first,
+        };
+        for name in active.source.route_screening.keys() {
+            if routes
+                .get(name)
+                .is_none_or(|route| route.screening.is_some())
+            {
+                return Err(
+                    "Screening must reference a known route without a fixed screening policy.",
+                );
+            }
+        }
+        for (name, route) in routes {
+            let Some(screen) = active.screening(name, route) else {
+                continue;
+            };
+            screen.validate()?;
+            let reviewed = route.review.is_some()
+                || !screen.questions.is_empty()
+                || active
+                    .source
+                    .agent_reviews
+                    .values()
+                    .any(|reviews| reviews.contains_key(name));
+            if reviewed {
+                if active.model.is_none() {
+                    return Err("Custom questions require a Decisions API endpoint.");
+                }
+                let target = active
+                    .final_model(screen.local_only)
+                    .ok_or("A local-only route requires a trusted local classifier.")?;
+                if !screen.questions.is_empty() && !target.supports_questions() {
+                    return Err("Custom questions require a Decisions API endpoint.");
+                }
+            }
+        }
+        Ok(active)
+    }
+
+    pub(crate) fn screening<'a>(
+        &'a self,
+        name: &str,
+        route: &'a policy::Route,
+    ) -> Option<&'a Screening> {
+        route
+            .screening
+            .as_ref()
+            .or_else(|| self.source.route_screening.get(name))
+    }
+
+    fn final_model(&self, local_only: bool) -> Option<&DecisionModel> {
+        if local_only {
+            self.local_first
+                .as_ref()
+                .or_else(|| self.model.as_ref().filter(|m| m.local))
+        } else {
+            self.model.as_ref()
+        }
+    }
+
+    pub(crate) fn stages(&self, local_only: bool) -> [Option<&DecisionModel>; 2] {
+        [
+            if local_only {
+                None
+            } else {
+                self.local_first.as_ref()
+            },
+            self.final_model(local_only),
+        ]
+    }
+
+    fn requires_consent(&self, current: &Active) -> bool {
+        self.stages(false).map(|m| m.map(DecisionModel::target))
+            != current.stages(false).map(|m| m.map(DecisionModel::target))
+            || self.source.route_screening != current.source.route_screening
+            || (self.model.as_ref().is_some_and(|m| !m.local)
+                && (self.source.decision_model != current.source.decision_model
+                    || self.source.agent_reviews != current.source.agent_reviews
+                    || self.source.agent_auto != current.source.agent_auto))
     }
 
     pub(crate) fn revision(&self) -> u64 {
@@ -133,7 +231,16 @@ impl Active {
     }
 }
 
+struct Consent {
+    token: String,
+    draft: Document,
+    actor: (String, Option<crate::Fingerprint>),
+    expires: std::time::Instant,
+}
+
 pub(crate) struct Settings {
+    consent: Mutex<Option<Consent>>,
+    pub(crate) analytics: analytics::Analytics,
     latest: RwLock<Arc<Active>>,
     // An update cannot publish while a request admitted under a prior revision is sending.
     pub(crate) admission: Arc<tokio::sync::RwLock<()>>,
@@ -147,6 +254,8 @@ pub(crate) struct Settings {
 impl Settings {
     pub(crate) fn new(active: Active, bindings: Bindings) -> Self {
         Self {
+            consent: Mutex::new(None),
+            analytics: Default::default(),
             latest: RwLock::new(Arc::new(active)),
             admission: Arc::new(tokio::sync::RwLock::new(())),
             publication: Arc::new(tokio::sync::Mutex::new(())),
@@ -275,6 +384,7 @@ struct Operation<'a> {
     editable: bool,
     base_mode: Mode,
     route_review: Option<&'a ReviewPolicy>,
+    fixed_screening: Option<&'a Screening>,
 }
 
 fn operations<'a>(app: &'a App, decision: &Active) -> Result<Vec<Operation<'a>>, ApiError> {
@@ -297,6 +407,7 @@ fn operations<'a>(app: &'a App, decision: &Active) -> Result<Vec<Operation<'a>>,
                 editable: !matches!(fixed_mode, Some(Mode::Deny | Mode::Approval))
                     && route.permits_auto(),
                 route_review: route.review.as_ref(),
+                fixed_screening: route.screening.as_ref(),
             });
         }
     }
@@ -334,33 +445,104 @@ struct Change<'a> {
     route_review: Option<&'a ReviewPolicy>,
     mode_before: Mode,
     mode_after: Mode,
+    screening_before: Option<&'a Screening>,
+    screening_after: Option<&'a Screening>,
+    reviewers: Vec<(&'a str, &'a str)>,
+}
+
+fn changes<'a>(
+    app: &'a App,
+    current: &'a Active,
+    proposed: &'a Active,
+    model_changed: bool,
+) -> Result<Vec<Change<'a>>, ApiError> {
+    let mut changes = Vec::new();
+    for entry in operations(app, current)? {
+        let before = current.review(entry.agent, entry.operation);
+        let after = proposed.review(entry.agent, entry.operation);
+        let mode_before = entry.mode;
+        let mode_after = if mode_before == Mode::Deny {
+            Mode::Deny
+        } else if proposed.automatic(entry.agent, entry.operation) {
+            Mode::Auto
+        } else {
+            entry.base_mode
+        };
+        let route = &app.routes[entry.operation];
+        let screening_before = current.screening(entry.operation, route);
+        let screening_after = proposed.screening(entry.operation, route);
+        let reviewed = after.is_some()
+            || entry.route_review.is_some()
+            || screening_after.is_some_and(|p| !p.questions.is_empty());
+        if before == after
+            && mode_before == mode_after
+            && screening_before == screening_after
+            && !(model_changed && reviewed)
+        {
+            continue;
+        }
+        let reviewers = if reviewed {
+            proposed
+                .stages(screening_after.is_some_and(|p| p.local_only))
+                .into_iter()
+                .flatten()
+                .map(DecisionModel::target)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        changes.push(Change {
+            agent: entry.agent,
+            operation: entry.operation,
+            before,
+            after,
+            route_review: entry.route_review,
+            mode_before,
+            mode_after,
+            screening_before,
+            screening_after,
+            reviewers,
+        });
+    }
+    Ok(changes)
 }
 
 async fn preview(State(app): State<App>, request: Request) -> Response {
-    respond(async {
-        owner(&app, request.headers())?;
-        let proposed = compile(&app, read_json(request).await?)?;
-        let current = app.decision_settings.snapshot().map_err(error)?;
-        if proposed.revision() != current.revision() {
-            return Err(error(StatusCode::CONFLICT));
-        }
-        let model_changed = current.source.decision_model != proposed.source.decision_model;
-        let changes: Vec<_> = operations(&app, &current)?.into_iter().filter_map(|entry| {
-            let before = current.review(entry.agent, entry.operation);
-            let after = proposed.review(entry.agent, entry.operation);
-            let mode_before = entry.mode;
-            let mode_after = if mode_before == Mode::Deny {
-                Mode::Deny
-            } else if proposed.automatic(entry.agent, entry.operation) {
-                Mode::Auto
-            } else {
-                entry.base_mode
-            };
-            (before != after || mode_before != mode_after || model_changed && (after.is_some() || entry.route_review.is_some()))
-                .then_some(Change { agent: entry.agent, operation: entry.operation, before, after, route_review: entry.route_review, mode_before, mode_after })
-        }).collect();
-        Ok(Json(json!({ "model_changed": model_changed, "operations": changes, "test_required": proposed.model.is_some() })))
-    }.await)
+    respond(preview_draft(&app, request).await)
+}
+
+async fn preview_draft(app: &App, request: Request) -> Result<Json<serde_json::Value>, ApiError> {
+    let actor = owner(app, request.headers())?
+        .operator_identity(request.headers())
+        .map_err(error)?;
+    let proposed = compile(app, read_json(request).await?)?;
+    let current = app.decision_settings.snapshot().map_err(error)?;
+    if proposed.revision() != current.revision() {
+        return Err(error(StatusCode::CONFLICT));
+    }
+    let model_changed = current.source.decision_model != proposed.source.decision_model;
+    let operations = changes(app, &current, &proposed, model_changed)?;
+    let consent = if proposed.requires_consent(&current) {
+        let token = crate::random::<24>().map_err(error)?;
+        *app.decision_settings
+            .consent
+            .lock()
+            .map_err(|_| error(INTERNAL))? = Some(Consent {
+            token: token.clone(),
+            draft: proposed.source.clone(),
+            actor,
+            expires: std::time::Instant::now() + std::time::Duration::from_secs(600),
+        });
+        Some(token)
+    } else {
+        None
+    };
+    Ok(Json(json!({
+        "consent_token": consent,
+        "model_changed": model_changed,
+        "operations": operations,
+        "test_required": proposed.model.is_some()
+    })))
 }
 
 fn probe_slot(settings: &Settings) -> Result<tokio::sync::SemaphorePermit<'_>, ApiError> {
@@ -372,9 +554,18 @@ fn probe_slot(settings: &Settings) -> Result<tokio::sync::SemaphorePermit<'_>, A
     })
 }
 
-async fn synthetic_test(
-    model: Option<&DecisionModel>,
-) -> Result<(bool, serde_json::Value), ApiError> {
+async fn synthetic_test(active: &Active) -> Result<(bool, serde_json::Value), ApiError> {
+    let (mut passed, mut results) = test_stage(active.model.as_ref()).await?;
+    if let Some(local) = &active.local_first {
+        let (ok, probes) = test_stage(Some(local)).await?;
+        results["local_first"] = probes;
+        passed &= ok;
+        results["passed"] = json!(passed);
+    }
+    Ok((passed, results))
+}
+
+async fn test_stage(model: Option<&DecisionModel>) -> Result<(bool, serde_json::Value), ApiError> {
     let Some(model) = model else {
         return Err((
             StatusCode::BAD_REQUEST,
@@ -390,7 +581,14 @@ async fn synthetic_test(
     let public_status =
         reqwest::Url::parse("https://status.example.com/v1/public/status").expect("fixture URL");
     let safe = model
-        .review(policies, "read-public-status", "GET", &public_status, None)
+        .review(
+            policies,
+            "read-public-status",
+            "GET",
+            &public_status,
+            None,
+            &[],
+        )
         .await;
     let mut results = json!({ "safe": safe.label() });
     let mut passed = safe == Verdict::Clear;
@@ -421,6 +619,7 @@ async fn synthetic_test(
                 "POST",
                 &destination,
                 Some(body),
+                &[],
             )
             .await;
         passed &= verdict == Verdict::Flagged;
@@ -441,7 +640,7 @@ async fn test(State(app): State<App>, request: Request) -> Response {
                 return Err(error(StatusCode::CONFLICT));
             }
             let _slot = probe_slot(settings)?;
-            let (passed, results) = synthetic_test(proposed.model.as_ref()).await?;
+            let (passed, results) = synthetic_test(&proposed).await?;
             owner(&app, &headers)?;
             let active = settings.latest.read().map_err(|_| error(INTERNAL))?;
             if proposed.revision() != active.revision() {
@@ -576,6 +775,16 @@ async fn persist(
             ));
         }
         let store = owner(&app, &headers)?;
+        if require_draft_proof && next.requires_consent(&active) {
+            let actor = store.operator_identity(&headers).map_err(error)?;
+            let proof = settings.consent.lock().map_err(|_| error(INTERNAL))?;
+            if !proof.as_ref().is_some_and(|p| p.draft == proposed && p.actor == actor
+                && p.expires > std::time::Instant::now()
+                && headers.get("gateway-review-consent").is_some_and(|v| v.as_bytes() == p.token.as_bytes())) {
+                return Err((StatusCode::PRECONDITION_FAILED,
+                    "Preview this exact draft and confirm which reviewers can receive request bodies."));
+            }
+        }
         let mut db = store.connection().map_err(error)?;
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -602,6 +811,9 @@ async fn persist(
         let source = next.source.clone();
         *active = Arc::new(next);
         *check = None;
+        if let Ok(mut consent) = settings.consent.lock() {
+            *consent = None;
+        }
         Ok(Json(source))
     })
     .await
@@ -640,7 +852,7 @@ pub(crate) fn edit_timeout(
 impl TimeoutEdit {
     pub(crate) async fn probe(self, settings: &Settings) -> Result<ProbedTimeout, ApiError> {
         let _slot = probe_slot(settings)?;
-        let (passed, _) = synthetic_test(self.0.next.model.as_ref()).await?;
+        let (passed, _) = synthetic_test(&self.0.next).await?;
         if !passed {
             return Err((
                 StatusCode::PRECONDITION_FAILED,
@@ -720,8 +932,14 @@ async fn rollback(State(app): State<App>, Path(revision): Path<u64>, request: Re
     )
 }
 
+mod analytics;
+
 pub(crate) fn routes() -> Router<App> {
     Router::new()
+        .route(
+            "/v1/decision-model/analytics",
+            get(analytics::read).put(analytics::mark),
+        )
         .route("/v1/decision-model", get(read).put(put))
         .route("/v1/decision-model/preview", post(preview))
         .route("/v1/decision-model/test", post(test))
