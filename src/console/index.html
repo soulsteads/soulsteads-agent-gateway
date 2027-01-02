@@ -280,6 +280,26 @@
                 <button type="button" class="secondary" id="decision-add-question">Add question</button>
               </fieldset>
             </fieldset>
+            <fieldset id="decision-library" disabled>
+              <legend>Reusable policies</legend>
+              <p>Choose a route above, then enter a policy ID to attach an existing rule or start with a template. Edit the draft to change rules or remove bindings. Preview before applying.</p>
+              <div class="decision-fields">
+                <label>Policy ID<input id="policy-id" maxlength="64" placeholder="protect-reports"></label>
+                <label>Apply to<select id="policy-scope"></select></label>
+                <label>Template<select id="policy-template">
+                  <option value="existing">Existing policy</option>
+                  <option value="credentials">Block credentials</option>
+                  <option value="private">Local PII block</option>
+                  <option value="documents">Sensitive documents</option>
+                  <option value="message">Message commitments</option>
+                </select></label>
+              </div>
+              <button type="button" class="secondary" id="policy-bind">Attach to selected route</button>
+              <ul class="items" id="policy-effective" aria-label="Saved policy bindings"></ul>
+              <details id="policy-editor"><summary>Policy draft (JSON)</summary>
+                <label>Definitions, bindings and destination classes<textarea id="policy-json" rows="12" spellcheck="false"></textarea></label>
+              </details>
+            </fieldset>
             <h3>Agent operations</h3>
             <label for="decision-agent">Agent</label>
             <select id="decision-agent" disabled></select>

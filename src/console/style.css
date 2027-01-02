@@ -442,3 +442,7 @@ main.wrap:has(#callback-status) {
 #decision-confirmation { padding: 1rem; margin-block: .8rem; }
 #decision-confirmation p, #decision-impact .subline { overflow-wrap: anywhere; }
 #decision-confirmation p { margin-top: 0; }
+
+#decision-library { min-width: 0; margin-block: 1rem; }
+#decision-library button { margin-block: .75rem; }
+#policy-json { display: block; width: 100%; resize: vertical; font: .875rem/1.5 monospace; }

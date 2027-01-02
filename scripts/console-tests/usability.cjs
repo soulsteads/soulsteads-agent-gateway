@@ -107,6 +107,11 @@ window.fetch = async (url) => {
     },route_screening:{send:{local_only:true, pii:'redact', questions:[
       {name:'embargo',instructions:'Under embargo?',threshold_percent:35,action:'approval'}
     ]}}})`);
+  $('policy-id').value = 'credentials';
+  $('policy-template').value = 'credentials';
+  $('policy-bind').click();
+  assert.equal(evaluate('collectDecisionDraft().library.policies[0].block_credentials'),true);
+  assert.equal(evaluate('collectDecisionDraft().library.bindings[0].route'),'send');
   assert.equal(evaluate('collectDecisionDraft().decision_model.thresholds.pii'),25);
   assert.equal(evaluate('collectDecisionDraft().decision_model.local_first.model'),'local');
   assert.equal($('decision-scan').value,'redact');

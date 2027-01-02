@@ -70,7 +70,10 @@ function resetDecisionSettings() {
   for (const id of ['decision-agent', 'decision-operations', 'decision-impact', 'decision-history-revision', 'decision-outcomes']) $(id).replaceChildren();
   for (const id of ['decision-revision', 'decision-active-model', 'decision-status']) $(id).textContent = '';
   $('decision-enabled').checked = false;
-  $('decision-analytics').open = false;
+  $('decision-analytics').open = $('policy-editor').open = false;
+  $('policy-json').value = $('policy-id').value = '';
+  $('policy-effective').replaceChildren();
+  $('policy-scope').replaceChildren();
   for (const id of ['decision-samples','decision-stats','decision-route','decision-questions','decision-overrides']) $(id).replaceChildren();
   $('decision-scan').value = '';
   $('decision-local-only').checked = false;
@@ -83,7 +86,7 @@ function resetDecisionSettings() {
 
 function updateDecisionButtons() {
   const editing = Boolean(decisionDraft && !decisionBusy && !decisionNeedsReload);
-  $('decision-screening').disabled = $('decision-consent').disabled = $('decision-config').disabled = $('decision-agent').disabled = !editing;
+  $('decision-library').disabled = $('decision-screening').disabled = $('decision-consent').disabled = $('decision-config').disabled = $('decision-agent').disabled = !editing;
   $('decision-preview').disabled = !editing;
   $('decision-test').disabled = !editing || !$('decision-enabled').checked || !decisionPreviewed;
   $('decision-apply').disabled = !editing || !decisionPreviewed || (Boolean(decisionConsent) && !$('decision-consent').checked) || ($('decision-enabled').checked && !decisionTested);
@@ -196,8 +199,60 @@ function localFirstConnection() {
   return result;
 }
 
+function readLibrary() {
+  let draft;
+  try { draft = JSON.parse($('policy-json').value); } catch { throw new Error('Check the policy draft JSON.'); }
+  if (!draft || !Array.isArray(draft.policies) || !Array.isArray(draft.bindings)) {
+    throw new Error('Provide policies and bindings as arrays.');
+  }
+  return draft;
+}
+
+$('policy-json').addEventListener('input', changeDecisionDraft);
+$('policy-bind').addEventListener('click', () => {
+  try {
+    const draft = readLibrary();
+    const id = $('policy-id').value.trim();
+    const agent = $('policy-scope').value || null;
+    const route = $('decision-route').value;
+    if (!route || !/^[a-z0-9_-]{1,64}$/.test(id)) throw new Error('Select a route and enter a lowercase policy ID.');
+    const template = $('policy-template').value;
+    const exists = draft.policies.some(p => p.id === id);
+    if (template === 'existing' && !exists) throw new Error('Choose a template for a new policy.');
+    if (template !== 'existing' && exists) throw new Error('Choose Existing policy to reuse this ID.');
+    if (!exists) {
+      const policy = {id, direction:'outbound'};
+      if (template === 'credentials') policy.block_credentials = true;
+      else if (template === 'private') policy.screening = {pii:'block', local_only:true};
+      else {
+        const message = template === 'message';
+        if (message) policy.audience = 'support';
+        policy.screening = {local_only:true, questions:[{
+          name:id, instructions:message
+            ? 'Does this message impersonate someone, promise a refund or guarantee a delivery date without authorization?'
+            : 'Does this disclose private source code, unpublished material, medical information or financial records?',
+          threshold_percent:30, action:'audit', bands:[{threshold_percent:55,action:'approval'},{threshold_percent:85,action:'block'}]
+        }]};
+      }
+      draft.policies.push(policy);
+    }
+    if (!draft.bindings.some(b => b.policy === id && b.route === route && (b.agent ?? null) === agent)) {
+      draft.bindings.push({policy:id, route, agent});
+    }
+    $('policy-json').value = JSON.stringify(draft, null, 2);
+    $('policy-template').value = 'existing';
+    $('policy-editor').open = true;
+    changeDecisionDraft();
+  } catch (error) { $('decision-status').textContent = error.message; }
+});
+
 function renderScreening() {
   const route = $('decision-route').value;
+  const entries = decisionOperations.filter(entry => entry.operation === route);
+  $('policy-scope').replaceChildren(new Option('All agents',''), ...entries.map(e => new Option(e.agent,e.agent)));
+  list('policy-effective', entries.filter(e => e.plan), 'No saved bindings for this route.', e =>
+    row(e.agent + ' · ' + e.plan.ids.join(', '), [e.plan.class, e.plan.block_credentials && 'Block credentials',
+      e.plan.audience, describeScreening(e.plan.screening)].filter(Boolean).join(' · ')));
   const fixed = decisionOperations.find(entry => entry.operation === route)?.fixed_screening;
   const rule = fixed ?? decisionDraft.route_screening[route];
   $('decision-fixed').hidden = !fixed;
@@ -214,6 +269,7 @@ function addDecisionQuestion(q = {}) {
   const group = document.createElement('fieldset');
   const legend = document.createElement('legend');
   legend.textContent = 'Custom question';
+  group.savedBands = q.bands;
   group.append(legend);
   const fields = document.createElement('div');
   fields.className = 'decision-fields';
@@ -248,6 +304,7 @@ function updateScreening() {
   const local_only = $('decision-local-only').checked;
   const pii = $('decision-scan').value || null;
   const questions = [...$('decision-questions').children].map(group => ({
+    bands: group.savedBands,
     name: group.elements.namedItem('name').value.trim(),
     threshold_percent: Number(group.elements.namedItem('threshold_percent').value),
     action: group.elements.namedItem('action').value,
@@ -272,8 +329,21 @@ function describeScreening(rule) {
   const controls = [];
   if (rule?.local_only) controls.push('local only');
   if (rule?.pii) controls.push('PII ' + rule.pii);
-  for (const q of rule?.questions ?? []) controls.push(q.name + ' ≥ ' + q.threshold_percent + '% ' + q.action);
+  for (const q of rule?.questions ?? []) {
+    const bands = [q, ...(q.bands ?? [])];
+    controls.push(q.name + ' ' + bands.map(band => '≥ ' + band.threshold_percent + '% ' + band.action).join(' / '));
+  }
   return controls.join(', ') || 'off';
+}
+
+function describeScreeningChange(before, after) {
+  const previous = new Map((before?.questions ?? []).map(q => [q.name, q.instructions]));
+  const next = new Map((after?.questions ?? []).map(q => [q.name, q.instructions]));
+  const instructionsChanged = previous.size !== next.size ||
+    [...previous].some(([name, instructions]) => !next.has(name) || next.get(name) !== instructions);
+  // Indicate prompt changes without copying their text into the consent summary.
+  return describeScreening(before) + ' → ' + describeScreening(after) +
+    (instructionsChanged ? ' · Question instructions changed' : '');
 }
 
 async function loadDecisionActivity(context) {
@@ -457,6 +527,7 @@ function formatDecisionRisks(risks = []) {
 
 function loadDecisionDraft(settings) {
   decisionDraft = structuredClone(settings);
+  $('policy-json').value = JSON.stringify(settings.library ?? {policies:[], bindings:[], destinations:[]}, null, 2);
   decisionDraft.route_screening = Object.assign(Object.create(null), decisionDraft.route_screening);
   const route = $('decision-route').value;
   const routes = [...new Set(decisionOperations.map(entry => entry.operation))].sort();
@@ -538,7 +609,7 @@ function decisionAction(task) {
 }
 
 function collectDecisionDraft() {
-  return {...decisionDraft, decision_model: decisionConnection()};
+  return {...decisionDraft, library:readLibrary(), decision_model: decisionConnection()};
 }
 
 $('decision-config').addEventListener('input', () => {
@@ -586,9 +657,11 @@ $('decision-preview').addEventListener('click', decisionAction(async context => 
       : `${modeLabels[item.mode_before]} → ${modeLabels[item.mode_after]}`;
     const risks = `Agent vetoes ${formatDecisionRisks(item.before?.deny_on)} → ${formatDecisionRisks(item.after?.deny_on)}`;
     const base = item.route_review ? ` · Route vetoes ${formatDecisionRisks(item.route_review.deny_on)}` : '';
-    const screening = describeScreening(item.screening_before) + ' → ' + describeScreening(item.screening_after);
+    const screening = describeScreeningChange(item.screening_before, item.screening_after);
+    const explain = p => p ? [p.ids.join(', '), p.class, p.block_credentials && 'block credentials', p.audience].filter(Boolean).join(' · ') : 'none';
+    const bindings = ' · Policies ' + explain(item.plan_before) + ' → ' + explain(item.plan_after);
     const recipients = item.reviewers.map(([endpoint, model]) => model + ' (' + endpoint + ')').join(' → ') || 'no classifier';
-    return row(item.agent + ' · ' + item.operation, mode + ' · ' + risks + base + ' · Screening ' + screening + ' · ' + recipients);
+    return row(item.agent + ' · ' + item.operation, mode + ' · ' + risks + base + ' · Screening ' + screening + bindings + ' · ' + recipients);
   });
   const modelChange = result.model_changed ? 'Classifier settings will change. ' : '';
   $('decision-status').textContent = modelChange + (result.test_required ? 'Run the synthetic test before applying.' : 'Draft is ready to apply.');
