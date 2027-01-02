@@ -178,6 +178,8 @@ enum WorkerRequest {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WorkerResponse {
+    #[serde(skip)]
+    read_only: bool,
     link: Option<String>,
     #[serde(default)]
     text: Option<String>,
@@ -185,6 +187,17 @@ struct WorkerResponse {
     refs: Option<Vec<ElementRef>>,
     #[serde(default)]
     closed: Option<bool>,
+}
+
+impl WorkerResponse {
+    fn observation(self, mut data: Value) -> Value {
+        data["text"] = json!(self.text);
+        data["refs"] = json!(self.refs);
+        if self.read_only {
+            data["read_only"] = json!(true);
+        }
+        data
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -209,6 +222,7 @@ struct Binding {
     fingerprint: [u8; 32],
     grant_revision: i64,
     elements: HashMap<String, (String, String)>,
+    read_only: bool,
     expires: Instant,
 }
 
@@ -405,6 +419,7 @@ impl BrowserService {
                 fingerprint: identity.fingerprint(),
                 grant_revision,
                 elements: HashMap::new(),
+                read_only: false,
                 expires: Instant::now() + BROWSER_TTL,
             },
         );
@@ -421,7 +436,7 @@ impl BrowserService {
         identity: &Identity,
         grant_revision: i64,
         close_only: bool,
-    ) -> Result<(), McpError> {
+    ) -> Result<bool, McpError> {
         if id.len() > 64 {
             return Err(denied());
         }
@@ -437,8 +452,8 @@ impl BrowserService {
                     && binding.fingerprint == identity.fingerprint()
                     && binding.grant_revision == grant_revision
             })
-            .ok_or_else(denied)?;
-        Ok(())
+            .map(|binding| binding.read_only)
+            .ok_or_else(denied)
     }
 }
 
@@ -707,7 +722,7 @@ impl Tools {
                 return Err(error);
             }
         };
-        let mut value = json!({"browser_id": browser_id, "text": result.text, "refs": result.refs});
+        let mut value = result.observation(json!({"browser_id":browser_id}));
         if let Some(personal) = &workload.personal {
             value["pages"] = json!(personal.pages.keys().collect::<Vec<_>>());
             value["publish"] = json!(personal.publish);
@@ -863,7 +878,15 @@ impl Tools {
         let _slot = service.slot(&identity.agent)?;
         let (_grant, revision) = service.admit(&identity).await?;
         let closing = matches!(action, Action::Worker(WorkerRequest::Close {}));
-        service.binding(id, &identity, revision, closing)?;
+        let read_only = service.binding(id, &identity, revision, closing)?;
+        if read_only
+            && !matches!(
+                action,
+                Action::Worker(WorkerRequest::Snapshot {} | WorkerRequest::Close {})
+            )
+        {
+            return Err(denied());
+        }
         let workload = service.workload(&identity)?;
         let app = service.app.as_ref().ok_or_else(denied)?;
         let scope = service
@@ -888,7 +911,7 @@ impl Tools {
                     return Ok(output(json!({"closed":true})));
                 }
                 let Some(link) = result.link else {
-                    return Ok(output(json!({"text":result.text,"refs":result.refs})));
+                    return Ok(output(result.observation(json!({}))));
                 };
                 Target::Link(link)
             }
@@ -932,9 +955,7 @@ impl Tools {
         let result = service
             .page(&workload, request, &identity, id, revision)
             .await?;
-        Ok(output(
-            json!({"url":base,"text":result.text,"refs":result.refs}),
-        ))
+        Ok(output(result.observation(json!({"url":base}))))
     }
 }
 

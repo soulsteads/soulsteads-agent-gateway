@@ -56,6 +56,16 @@ impl Question {
         }
     }
 
+    pub(crate) fn with_warning_below_block(mut self, threshold: u8) -> Self {
+        self.bands.push(Band {
+            threshold_percent: self.threshold_percent,
+            action: Action::Block,
+        });
+        self.threshold_percent = threshold;
+        self.action = Action::Audit;
+        self
+    }
+
     pub(crate) fn may_require_approval(&self) -> bool {
         self.action == Action::Approval || self.bands.iter().any(|b| b.action == Action::Approval)
     }

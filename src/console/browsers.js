@@ -58,6 +58,9 @@ function browserPolicy(policy, editing = false) {
   }
   if (policy.page_review) {
     add('Before returning pages', reviewer(policy.page_review));
+    if (policy.page_review.read_only_percent != null) {
+      add('Read-only at ' + policy.page_review.read_only_percent + '%', 'Only snapshot and close remain available until this browser is closed.');
+    }
     add('Local page inputs', 'Visible page text, roles and labels.');
   }
   if (policy.mode === 'personal') {
