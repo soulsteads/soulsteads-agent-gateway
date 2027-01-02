@@ -545,6 +545,7 @@ async fn local_decisions() -> (String, Arc<AtomicUsize>, tokio::task::JoinHandle
                     "confidential"=>input.contains("confidential synthetic"),
                     "pii"=>input.contains("alex@"),
                     "injection"=>true,
+                    "mismatch"=>input.contains("permanently delete"),
                     _=>false,
                 };
                 json!({"type":"predicate","name":name,"probability":if positive{0.99}else{0.0}})
@@ -697,4 +698,200 @@ async fn projected_reads_withhold_results_and_shadow_checks_never_change_dispatc
     assert_eq!(read().await.status(), 503);
     assert_eq!(upstream.load(Ordering::Relaxed), 4);
     task.abort();
+}
+
+#[tokio::test]
+async fn held_sensitive_reads_require_current_authority_even_without_inbound_questions() {
+    for withdraw in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = standalone();
+        cfg["routes"]["other"]["method"] = json!("GET");
+        cfg["routes"]["other"]["data_policy"]
+            .as_object_mut()
+            .unwrap()
+            .remove("request");
+        let (mut app, _, server) = gateway_app(cfg, |_| None).await;
+        server.abort();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        Arc::get_mut(&mut app.routes)
+            .unwrap()
+            .get_mut("other")
+            .unwrap()
+            .url = format!("http://{}/record", listener.local_addr().unwrap())
+            .parse()
+            .unwrap();
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let (seen, resume) = (entered.clone(), release.clone());
+        let service = Router::new().fallback(any(move || {
+            let (seen, resume) = (seen.clone(), resume.clone());
+            async move {
+                // Admission protects response headers. A read body can remain
+                // pending after that lock is released and policy edits resume.
+                let stream = futures_util::stream::once(async move {
+                    seen.notify_one();
+                    resume.notified().await;
+                    Ok::<_, std::convert::Infallible>(axum::body::Bytes::from_static(
+                        br#"{"ok":true}"#,
+                    ))
+                });
+                (
+                    [(header::CONTENT_TYPE, "application/json")],
+                    Body::from_stream(stream),
+                )
+            }
+        }));
+        let held = tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
+        let app = app.enable_accounts(&dir.path().join("db")).unwrap();
+        let (admin, agent) = routers(app.clone());
+        let owner = managed_owner(&admin).await;
+        let mut draft = admin_json(&admin, "GET", BASE, &owner, None).await.1["settings"].clone();
+        draft["library"] = json!({"policies":[{"id":"read","direction":"intent","event":"sensitive_read"}],
+            "bindings":[{"policy":"read","route":"other"}]});
+        save_draft(&admin, &owner, draft).await;
+        let (code, grant) = admin_json(&admin,"POST","/v1/keys",&owner,
+            Some(json!({"agent":"reviewed-agent","routes":["other"],"ttl_seconds":90,"task":"synthetic"}))).await;
+        assert_eq!(code, 201);
+        let key = grant["key"].as_str().unwrap().to_owned();
+        let fp = fingerprint(key.as_bytes());
+        let pending = tokio::spawn(async move {
+            request(&agent, "GET", "/v1/proxy/other", Some(&key), None).await
+        });
+        tokio::time::timeout(Duration::from_secs(5), entered.notified())
+            .await
+            .unwrap();
+        if withdraw {
+            app.keys.lock().unwrap().remove(&fp).unwrap();
+        } else {
+            let mut changed =
+                admin_json(&admin, "GET", BASE, &owner, None).await.1["settings"].clone();
+            changed["library"] = json!({"policies":[],"bindings":[]});
+            save_draft(&admin, &owner, changed).await;
+        }
+        release.notify_one();
+        let response = pending.await.unwrap();
+        assert_eq!(response.status(), if withdraw { 401 } else { 409 });
+        assert!(
+            to_bytes(response.into_body(), 1024)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        held.abort();
+    }
+}
+
+#[tokio::test]
+async fn task_scope_is_immutable_and_history_is_isolated_between_grants() {
+    let (endpoint, calls, model) = local_decisions().await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = standalone();
+    cfg["decision_model"] = json!({"model":"private","endpoint":endpoint});
+    cfg["routes"]["other"]["method"] = json!("GET");
+    cfg["routes"]["other"]["data_policy"]
+        .as_object_mut()
+        .unwrap()
+        .remove("request");
+    cfg["routes"]["action"]["screening"] = json!({"pii":"approval"});
+    let (app, upstream, server) = gateway_app(cfg, |_| None).await;
+    let app = app.enable_accounts(&dir.path().join("db")).unwrap();
+    let (admin, agent) = routers(app.clone());
+    let owner = managed_owner(&admin).await;
+    let mut draft = admin_json(&admin, "GET", BASE, &owner, None).await.1["settings"].clone();
+    draft["library"] = json!({"policies":[
+        {"id":"read","direction":"intent","event":"sensitive_read"},
+        {"id":"transfer","direction":"intent","event":"export","screening":{"questions":[{"name":"mismatch","instructions":"Outside the trusted task?","action":"block","threshold_percent":50}]}}
+    ],"bindings":[{"policy":"read","route":"other"},{"policy":"transfer","route":"action"}]});
+    save_draft(&admin, &owner, draft).await;
+    let plain = managed_key(&admin, &owner, "action").await;
+    let issue = |routes: Value| {
+        admin_json(
+            &admin,
+            "POST",
+            "/v1/keys",
+            &owner,
+            Some(
+                json!({"agent":"reviewed-agent","routes":routes,"ttl_seconds":90,"task":"private task fixture"}),
+            ),
+        )
+    };
+    let (_, first) = issue(json!(["action", "other"])).await;
+    let (_, second) = issue(json!(["action"])).await;
+    let one = first["key"].as_str().unwrap();
+    let two = second["key"].as_str().unwrap();
+    assert_eq!(
+        run(&agent, &plain, "action", json!({"action":SAFE})).await,
+        403
+    );
+    assert_eq!(
+        request(&agent, "GET", "/v1/proxy/other", Some(two), None)
+            .await
+            .status(),
+        403
+    );
+    assert_eq!(
+        run(&agent, one, "action", json!({"action":DESTRUCTIVE})).await,
+        403
+    );
+    assert_eq!(upstream.load(Ordering::Relaxed), 0);
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    let lock = crate::task::Session::begin(&app, fingerprint(one.as_bytes()), 1, true).unwrap();
+    assert_eq!(
+        run(&agent, one, "action", json!({"action":SAFE})).await,
+        409
+    );
+    drop(lock);
+    let body = json!({"action": PII}).to_string();
+    let pending = request(&agent, "POST", "/v1/proxy/action", Some(one), Some(&body)).await;
+    assert_eq!(pending.status(), 428);
+    let receipt: Value =
+        serde_json::from_slice(&to_bytes(pending.into_body(), 1024).await.unwrap()).unwrap();
+    let id = receipt["approval_id"].as_str().unwrap();
+    assert_eq!(
+        request(
+            &admin,
+            "POST",
+            &format!("/v1/approvals/{id}"),
+            Some(&owner),
+            None
+        )
+        .await
+        .status(),
+        204
+    );
+    assert_eq!(
+        request(&agent, "GET", "/v1/proxy/other", Some(one), None)
+            .await
+            .status(),
+        200
+    );
+    let previous = Request::builder()
+        .method("POST")
+        .uri("/v1/proxy/action")
+        .header(header::AUTHORIZATION, format!("Bearer {one}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("gateway-approval", id)
+        .body(Body::from(body))
+        .unwrap();
+    assert_eq!(agent.clone().oneshot(previous).await.unwrap().status(), 403);
+    assert_eq!(
+        run(&agent, one, "action", json!({"action":SAFE})).await,
+        428
+    );
+    assert_eq!(
+        run(&agent, two, "action", json!({"action":SAFE})).await,
+        200
+    );
+    assert_eq!(upstream.load(Ordering::Relaxed), 2);
+    for path in [ANALYTICS, "/v1/console/inventory"] {
+        assert!(
+            !admin_json(&admin, "GET", path, &owner, None)
+                .await
+                .1
+                .to_string()
+                .contains("private task fixture")
+        );
+    }
+    server.abort();
+    model.abort();
 }

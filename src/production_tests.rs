@@ -191,6 +191,7 @@ async fn console_key_capacity_matches_global_admission_and_ignores_expired_grant
             keys.insert(
                 fingerprint,
                 Grant {
+                    task: None,
                     id: format!("fixture-{index}"),
                     agent: "holder".into(),
                     issuer: None,

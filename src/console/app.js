@@ -229,7 +229,7 @@ function render(inventory) {
     }, 'danger');
     revoke.dataset.keyId = item.id;
     return row(`${item.agent} · ${item.id}`,
-      `${item.routes.join(', ')} · ${item.issuer ? `Issued by ${item.issuer}` : 'No operator issuer'}${item.suspended ? ' · Suspended' : ''} · ${item.expires_in_seconds}s remaining at refresh`,
+      `${item.routes.join(', ')}${item.task_scoped ? ' · Task scoped' : ''} · ${item.issuer ? `Issued by ${item.issuer}` : 'No operator issuer'}${item.suspended ? ' · Suspended' : ''} · ${item.expires_in_seconds}s remaining at refresh`,
       revoke);
   });
   if (focusedKeyIndex >= 0) {
@@ -492,6 +492,7 @@ function clearKey() {
 }
 
 function lock(showNotice = true) {
+  $('grant-purpose').value='';
   if (session) {
     session.controller.abort();
     session.key = '';
@@ -669,14 +670,15 @@ async function mutate(path, options, message, onSuccess = () => {}) {
   }
 }
 
-$('agent').addEventListener('change', () => renderScopes());
+$('agent').addEventListener('change', () => { $('grant-purpose').value=''; renderScopes(); });
 $('issue').addEventListener('submit', event => {
   event.preventDefault();
   if ($('issue-button').disabled) return;
   const routes = Array.from($('scopes').querySelectorAll('input:checked'), input => input.value);
   if (!routes.length) { notice('Select at least one allowed operation.', true); return; }
   clearKey();
-  mutate('/v1/keys', {method: 'POST', body: JSON.stringify({agent: $('agent').value, routes, ttl_seconds: Number($('ttl').value)})}, 'Workload key issued.', result => {
+  mutate('/v1/keys', {method: 'POST', body: JSON.stringify({agent: $('agent').value, routes, task:$('grant-purpose').value.trim() || undefined, ttl_seconds: Number($('ttl').value)})}, 'Workload key issued.', result => {
+    $('grant-purpose').value='';
     $('new-key').value = result.key;
     $('issued').hidden = false;
     $('new-key').focus();

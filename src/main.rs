@@ -76,6 +76,7 @@ mod request_rules;
 mod service_cli;
 mod settings_storage;
 mod storage_cli;
+mod task;
 #[cfg(test)]
 mod tests;
 mod wallet;
@@ -118,6 +119,7 @@ const USER_AGENT: &str = concat!("soulsteads-agent-gateway/", env!("CARGO_PKG_VE
 type Fingerprint = [u8; 32];
 
 struct Grant {
+    task: Option<Arc<task::Task>>,
     id: String,
     agent: String,
     issuer: Option<String>,
@@ -488,6 +490,7 @@ fn error_response(status: StatusCode) -> Response {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Issue {
+    task: Option<String>,
     agent: String,
     routes: HashSet<String>,
     ttl_seconds: u32,
@@ -599,6 +602,22 @@ fn mint_grant(
     {
         return Err(StatusCode::FORBIDDEN);
     }
+    let task = if let Some(purpose) = issue.task {
+        if identity.is_some() {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        let current = app.decision_settings.snapshot()?;
+        if issue.routes.iter().any(|route| {
+            current
+                .plan(&issue.agent, route)
+                .is_none_or(|p| p.event.is_none() && p.intent.questions.is_empty())
+        }) {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        Some(task::Task::new(purpose, current.revision())?)
+    } else {
+        None
+    };
     let key = format!("agk_{}", random::<32>()?);
     let id = random::<16>()?;
     let fingerprint = fingerprint(key.as_bytes());
@@ -639,6 +658,7 @@ fn mint_grant(
     keys.insert(
         fingerprint,
         Grant {
+            task,
             id: id.clone(),
             agent: issue.agent,
             issuer: issuer.map(|(actor, _)| actor),
@@ -733,6 +753,14 @@ async fn forward(
     }
     let route = app.routes.get(route_name).ok_or(StatusCode::FORBIDDEN)?;
     let plan = decision.plan(&caller, route_name);
+    let event = plan.and_then(|p| p.event);
+    let intent = plan.map_or(&[][..], |p| p.intent.questions.as_slice());
+    let task = task::Session::begin(
+        app,
+        fp,
+        decision.revision(),
+        event.is_some() || !intent.is_empty(),
+    )?;
     let screening = decision.effective(&caller, route_name, route);
     let questions = screening.map_or(&[][..], |s| s.questions.as_slice());
     let review_required = review_policies.iter().any(Option::is_some) || !questions.is_empty();
@@ -770,7 +798,8 @@ async fn forward(
     }
     let limit = if approval_required || typed {
         approval::MAX_APPROVAL_BODY
-    } else if plan.is_some_and(|p| p.outbound)
+    } else if task.is_some()
+        || plan.is_some_and(|p| p.outbound)
         || review_required
         || screening.is_some_and(|s| s.pii.is_some())
     {
@@ -882,6 +911,8 @@ async fn forward(
     if !approval_required
         && approval_id.is_some()
         && !screening.is_some_and(|s| s.may_require_approval())
+        && !plan
+            .is_some_and(|p| p.intent.may_require_approval() || event == Some(task::Event::Export))
     {
         return Err(StatusCode::BAD_REQUEST);
     }
@@ -943,10 +974,27 @@ async fn forward(
     };
     // Bind a prompted approval to the original input AND screening revision.
     // Receipts keep using the original input hash for idempotent replay.
-    let approval_hash = if screening.is_some() {
+    let transfer = task.as_ref().and_then(|session| session.transfer(event));
+    if let Some(verdict) = transfer {
+        needs_approval |= verdict == Verdict::Approval;
+        if let Some(log) = &journal {
+            log.review_versioned(
+                format!("sequence.{}", verdict.label()),
+                if needs_approval {
+                    StatusCode::PRECONDITION_REQUIRED
+                } else {
+                    StatusCode::OK
+                },
+                "sensitive_read to export",
+            )
+            .await?;
+        }
+    }
+    let approval_hash = if screening.is_some() || task.is_some() {
         Sha256::new()
             .chain_update(input_hash)
             .chain_update(fingerprint(&payload))
+            .chain_update([u8::from(transfer.is_some())])
             .chain_update(decision.revision().to_be_bytes())
             .finalize()
             .into()
@@ -1007,6 +1055,42 @@ async fn forward(
         && let Some(pending) = check_or_request()?
     {
         return Ok(pending);
+    }
+    if let Some(session) = &task
+        && !intent.is_empty()
+    {
+        if let Some(identity) = &identity {
+            identity.require(&caller)?;
+        }
+        app.authorize_route(fp, route_name)?;
+        if app.decision_settings.snapshot()?.revision() != decision.revision()
+            || app.mode(&caller, route_name) != mode
+        {
+            return Err(StatusCode::CONFLICT);
+        }
+        let started = Instant::now();
+        let verdict = session
+            .check(&decision, route_name, &payload, intent)
+            .await?;
+        app.decision_settings
+            .analytics
+            .record(
+                journal.as_ref(),
+                route_name,
+                decision.revision(),
+                decision.final_model(true),
+                verdict,
+                started,
+            )
+            .await?;
+        match verdict {
+            Verdict::Approval if approval_id.is_none() => {
+                return check_or_request()?.ok_or(StatusCode::FORBIDDEN);
+            }
+            Verdict::Flagged | Verdict::Uncertain => return Err(StatusCode::FORBIDDEN),
+            Verdict::Clear | Verdict::Audit | Verdict::Approval => {}
+            _ => return Err(StatusCode::SERVICE_UNAVAILABLE),
+        }
     }
     if review_required {
         let stages = decision.stages(screening.is_some_and(|s| s.local_only));
@@ -1233,9 +1317,6 @@ async fn forward(
         journal.as_ref(),
     )?;
     let deliver = |response: Response| async {
-        let Some(inbound) = plan.map(|p| &p.inbound).filter(|s| !s.questions.is_empty()) else {
-            return Ok(response);
-        };
         let recheck = || -> Result<(), StatusCode> {
             if let Some(permit) = &browser_route {
                 permit.require(app, identity.as_ref())?;
@@ -1250,6 +1331,14 @@ async fn forward(
                 return Err(StatusCode::CONFLICT);
             }
             Ok(())
+        };
+        let Some(inbound) = plan.map(|p| &p.inbound).filter(|s| !s.questions.is_empty()) else {
+            // A task can mark a read sensitive without configuring any inbound
+            // questions. Check after projection, before release or task history.
+            if event == Some(task::Event::SensitiveRead) {
+                recheck()?;
+            }
+            return Ok(response);
         };
         let (parts, body) = response.into_parts();
         let bytes = axum::body::to_bytes(body, MAX_REVIEW_BODY)
@@ -1336,7 +1425,11 @@ async fn forward(
             journal.as_ref(),
         )
         .await?;
-        return deliver(projected).await;
+        let response = deliver(projected).await?;
+        if let Some(session) = &task {
+            session.delivered(event);
+        }
+        return Ok(response);
     }
     let operation = mutation.as_ref().zip(app.accounts.as_deref());
     let _dispatch = operation.map(|(mutation, store)| operations::Dispatch {
@@ -1415,6 +1508,11 @@ async fn forward(
     };
     if let Ok(response) = result {
         result = deliver(response).await;
+        if let Some(session) = &task
+            && result.as_ref().is_ok_and(|r| r.status().is_success())
+        {
+            session.delivered(event);
+        }
     }
     if let Some((op, store)) = operation {
         let status = result

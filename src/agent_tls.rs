@@ -623,6 +623,7 @@ async fn issue(
         mint_grant(
             &app,
             Issue {
+                task: None,
                 agent: identity.agent.to_string(),
                 routes: request.routes,
                 ttl_seconds: request.ttl_seconds,

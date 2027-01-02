@@ -142,6 +142,7 @@
               <p id="key-capacity" role="status" hidden></p>
               <fieldset><legend>Allowed operations</legend><div id="scopes" class="scopes"></div></fieldset>
               <label for="ttl">Lifetime in seconds</label>
+              <label>Operator task (optional, local review only)<input id="grant-purpose" maxlength="1024" autocomplete="off" placeholder="Research available flights"></label>
               <div class="actions"><input id="ttl" type="number" required min="1" max="3600" value="300"><button id="issue-button" data-icon="plus" type="submit">Issue key</button></div>
             </form>
             <div id="issued" class="detail" hidden><label for="new-key">New workload key</label><textarea id="new-key" readonly rows="2" spellcheck="false"></textarea><button id="dismiss" type="button" class="secondary">Hide key</button></div>
@@ -290,6 +291,7 @@
                   <option value="existing">Existing policy</option>
                   <option value="credentials">Block credentials</option>
                   <option value="private">Local PII block</option>
+                  <option value="intent">Check against assigned task</option>
                   <option value="inbound">Screen incoming instructions</option>
                   <option value="shadow">Compare PII blocks in shadow mode</option>
                   <option value="documents">Sensitive documents</option>
