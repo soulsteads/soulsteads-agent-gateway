@@ -6,6 +6,9 @@ use std::{collections::VecDeque, time::Instant};
 
 #[derive(Serialize)]
 struct Comparison {
+    request_id: String,
+    detected: bool,
+    false_positive: bool,
     route: String,
     revision: u64,
     policy: String,
@@ -37,6 +40,16 @@ impl Monitor {
             samples.push_back(comparison);
         }
     }
+    pub(super) fn mark(&self, id: &str, value: bool) -> Result<(), StatusCode> {
+        let mut samples = self.samples.lock().map_err(|_| INTERNAL)?;
+        let row = samples
+            .iter_mut()
+            .find(|s| s.detected && s.request_id == id)
+            .ok_or(StatusCode::NOT_FOUND)?;
+        row.false_positive = value;
+        Ok(())
+    }
+
     pub(super) fn summary(&self) -> serde_json::Value {
         let Ok(samples) = self.samples.lock() else {
             return json!([]);
@@ -56,10 +69,28 @@ impl Settings {
         authorized: impl Fn() -> bool + Send + Sync + 'static,
     ) {
         let (agent, route) = scope;
-        let Some((id, screen)) = active.plan(agent, route).and_then(|p| p.shadow.as_ref()) else {
+        let Some(plan) = active.plan(agent, route) else {
+            return;
+        };
+        let Some((id, screen)) = plan.shadow.as_ref() else {
+            return;
+        };
+        if let Some(rate) = plan.sample_percent
+            && rate < 100
+        {
+            let mut draw = [0; 2];
+            if getrandom::fill(&mut draw).is_err() || !sampled(rate, u16::from_le_bytes(draw)) {
+                return;
+            }
+        }
+        // Independent of the live request ID so feedback cannot affect live activity.
+        let Ok(request_id) = crate::random::<16>() else {
             return;
         };
         let mut row = Comparison {
+            request_id,
+            detected: false,
+            false_positive: false,
             route: route.into(),
             revision: active.revision(),
             policy: id.clone(),
@@ -98,7 +129,9 @@ impl Settings {
             )
             .await;
             row.elapsed_ms = started.elapsed().as_millis();
-            row.candidate = result.unwrap_or(Verdict::Unavailable).label();
+            let verdict = result.unwrap_or(Verdict::Unavailable);
+            row.candidate = verdict.label();
+            row.detected = verdict.detected();
             if authorized()
                 && settings
                     .snapshot()
@@ -107,6 +140,18 @@ impl Settings {
                 settings.monitor.push(row);
             }
         });
+    }
+}
+
+fn sampled(rate: u8, draw: u16) -> bool {
+    u32::from(draw) * 100 < u32::from(rate) * 65536
+}
+
+#[test]
+fn sampling_is_bounded_and_includes_the_full_window_at_100_percent() {
+    for rate in [1, 20, 50, 99, 100] {
+        let count = (0..=u16::MAX).filter(|draw| sampled(rate, *draw)).count();
+        assert_eq!(count, (usize::from(rate) * 65536).div_ceil(100));
     }
 }
 

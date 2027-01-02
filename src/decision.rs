@@ -211,6 +211,13 @@ pub(crate) enum Verdict {
 }
 
 impl Verdict {
+    pub(crate) fn detected(&self) -> bool {
+        matches!(
+            self,
+            Self::Flagged | Self::Audit | Self::Redacted | Self::Approval
+        )
+    }
+
     pub(crate) fn label(&self) -> &'static str {
         match self {
             Self::Approval => "approval",

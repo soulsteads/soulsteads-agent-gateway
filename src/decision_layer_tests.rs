@@ -450,6 +450,10 @@ async fn library_merges_fixed_and_named_rules_and_pins_destination() {
     let dir = tempfile::tempdir().unwrap();
     let mut cfg = standalone();
     cfg["routes"]["action"]["screening"] = json!({"local_only":true});
+    cfg["routes"]["action"]["data_policy"]["request"]["action"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("Bearer INERT_FIXTURE_ONLY"));
     let (app, calls, task) = gateway_app(cfg, |_| None).await;
     let url = app.routes["action"].url.to_string();
     let (admin, agent) = routers(app.enable_accounts(&dir.path().join("db")).unwrap());
@@ -488,12 +492,16 @@ async fn library_merges_fixed_and_named_rules_and_pins_destination() {
     let plan = &preview["operations"][1]["plan_after"];
     assert_eq!(plan["ids"], json!(["private", "credentials"]));
     assert_eq!(plan["screening"]["local_only"], true);
-    for (value, status) in [(PII, 403), ("Bearer INERT_FIXTURE_ONLY", 422), (SAFE, 200)] {
+    for (value, status) in [(PII, 403), ("Bearer INERT_FIXTURE_ONLY", 403), (SAFE, 200)] {
         assert_eq!(
             run(&agent, &key, "action", json!({"action":value})).await,
             status
         );
     }
+    let data = admin_json(&admin, "GET", ANALYTICS, &owner, None).await.1;
+    assert_eq!(data["samples"][0]["stage"], "scan");
+    assert_eq!(data["samples"][1]["stage"], "credentials");
+    assert!(!data.to_string().contains("INERT_FIXTURE_ONLY"));
     assert_eq!(calls.load(Ordering::Relaxed), 1);
     task.abort();
 }
@@ -664,6 +672,23 @@ async fn projected_reads_withhold_results_and_shadow_checks_never_change_dispatc
         .0,
         400
     );
+    for (index, rate) in [(0usize, 20), (1, 0), (1, 101)] {
+        let mut bad = draft.clone();
+        bad["library"]["policies"][index]["sample_percent"] = json!(rate);
+        assert_eq!(
+            admin_json(
+                &admin,
+                "POST",
+                "/v1/decision-model/preview",
+                &owner,
+                Some(bad)
+            )
+            .await
+            .0,
+            400
+        );
+    }
+    draft["library"]["policies"][1]["sample_percent"] = json!(100);
     let impact = save_draft(&admin, &owner, draft).await;
     assert!(
         impact["operations"]
@@ -699,6 +724,39 @@ async fn projected_reads_withhold_results_and_shadow_checks_never_change_dispatc
     assert_eq!(comparison["candidate"], "flagged");
     assert_eq!(comparison["active"], "admitted");
     assert!(!comparison.to_string().contains("alex@"));
+    assert_eq!(comparison["detected"], true);
+    for value in [true, false] {
+        let feedback =
+            json!({"request_id":comparison["request_id"],"stage":"shadow","false_positive":value});
+        assert_eq!(
+            request(
+                &admin,
+                "PUT",
+                ANALYTICS,
+                Some(&owner),
+                Some(&feedback.to_string())
+            )
+            .await
+            .status(),
+            204
+        );
+        let data = admin_json(&admin, "GET", ANALYTICS, &owner, None).await.1;
+        assert_eq!(data["comparisons"][0]["false_positive"], value);
+        assert_eq!(data["false_positives"], 0);
+    }
+    let absent = json!({"request_id":"expired","stage":"shadow","false_positive":true});
+    assert_eq!(
+        request(
+            &admin,
+            "PUT",
+            ANALYTICS,
+            Some(&owner),
+            Some(&absent.to_string())
+        )
+        .await
+        .status(),
+        404
+    );
     let mut draft = admin_json(&admin, "GET", BASE, &owner, None).await.1["settings"].clone();
     draft["library"]["policies"][0]["screening"]["questions"][0]["action"] = json!("audit");
     save_draft(&admin, &owner, draft).await;

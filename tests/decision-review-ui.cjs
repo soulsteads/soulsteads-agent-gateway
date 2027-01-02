@@ -22,11 +22,14 @@ let decisionDraft={}, decisionBusy=false, decisionNeedsReload=false, decisionHis
 let decisionPreviewed=false, decisionTested=false, decisionConsent=null;
 const session={role:'owner'}, decisionPath='/v1/decision-model';
 let reply;
-const api=async()=>reply, collectDecisionDraft=()=>decisionDraft;
+let feedbackBody, feedbackButton;
+const button=(_title, action)=>{feedbackButton=action;return {}};
+const api=async(_ctx,_path,opts)=>{if(opts)feedbackBody=JSON.parse(opts.body);return reply}, collectDecisionDraft=()=>decisionDraft;
 const list=(_id,records,_empty,render)=>records.map(render);
 const modeLabels={auto:'Automatic'}, describeScreening=()=>'', formatDecisionRisks=()=>'', row=()=>({append(){}});
 const document={createElement(){return {}}};
 ` + section('function updateDecisionButtons()', 'function changeDecisionDraft()')
++ section('async function loadDecisionActivity(', "$('decision-refresh-analytics').addEventListener(")
 + section('function decisionAction(task)', 'function collectDecisionDraft()')
 + section("$('decision-preview').addEventListener(", "$('decision-apply').addEventListener(") + `
 (async()=>{
@@ -71,6 +74,14 @@ const document={createElement(){return {}}};
   reply={...probe(),local_first:probe(),specialists:{privacy:probe()}};
   await $('decision-test').click();
   assert.equal($('decision-apply').disabled,false);
+  reply={count:0,false_positives:0,samples:[],comparisons:[
+    {request_id:'shadow-id',detected:true,candidate:'flagged',false_positive:false},
+    {candidate:'skipped'},{candidate:'unavailable'}
+  ]};
+  await loadDecisionActivity(session);
+  assert.match($('decision-stats').textContent,/1 skipped · 1 unavailable/);
+  await feedbackButton();
+  assert.deepEqual(JSON.parse(JSON.stringify(feedbackBody)),{request_id:'shadow-id',stage:'shadow',false_positive:true});
   console.log('Decision review UI fixture passed: malformed preview/test fail closed, valid local two-stage confirmation enables Apply.');
 })()`;
 vm.runInNewContext(fixture,{assert,console}).catch(error=>{console.error(error);process.exitCode=1;});

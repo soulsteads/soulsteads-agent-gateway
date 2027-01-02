@@ -846,7 +846,7 @@ async fn forward(
                 journal.as_ref(),
                 route_name,
                 decision.revision(),
-                None,
+                ("credentials", None),
                 Verdict::Flagged,
                 Instant::now(),
             )
@@ -863,7 +863,7 @@ async fn forward(
                 journal.as_ref(),
                 route_name,
                 decision.revision(),
-                None,
+                ("scan", None),
                 verdict,
                 started,
             )
@@ -1081,7 +1081,7 @@ async fn forward(
                 journal.as_ref(),
                 route_name,
                 decision.revision(),
-                decision.final_model(true).map(|m| (m, "intent")),
+                ("intent", decision.final_model(true)),
                 verdict,
                 started,
             )
@@ -1133,7 +1133,7 @@ async fn forward(
                     journal.as_ref(),
                     route_name,
                     decision.revision(),
-                    Some((model, &label)),
+                    (&label, Some(model)),
                     verdict,
                     started,
                 )
@@ -1201,7 +1201,7 @@ async fn forward(
                     journal.as_ref(),
                     route_name,
                     decision.revision(),
-                    Some((model, if model.local { "local" } else { "external" })),
+                    (if model.local { "local" } else { "external" }, Some(model)),
                     verdict,
                     started,
                 )
