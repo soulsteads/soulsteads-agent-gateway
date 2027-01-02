@@ -30,6 +30,33 @@ pub(crate) struct Question {
     pub(super) instructions: String,
     pub(super) threshold_percent: u8,
     pub(super) action: Action,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    bands: Vec<Band>,
+}
+
+#[derive(Clone, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Band {
+    threshold_percent: u8,
+    action: Action,
+}
+
+impl Question {
+    pub(super) fn outcome(&self, score: f64) -> Option<Action> {
+        std::iter::once((self.threshold_percent, self.action))
+            .chain(self.bands.iter().map(|b| (b.threshold_percent, b.action)))
+            .filter_map(|(limit, action)| (score >= f64::from(limit) / 100.).then_some(action))
+            .max()
+    }
+    fn valid_bands(&self) -> bool {
+        let mut prev = (self.threshold_percent, self.action);
+        self.bands.iter().all(|b| {
+            let valid =
+                b.threshold_percent > prev.0 && b.threshold_percent <= 100 && b.action > prev.1;
+            prev = (b.threshold_percent, b.action);
+            valid
+        })
+    }
 }
 
 #[derive(Clone, Default, Deserialize, Serialize, Eq, PartialEq)]
@@ -47,6 +74,7 @@ impl Screening {
             || self.questions.iter().any(|q| {
                 !crate::policy::valid_name(&q.name)
                     || !names.insert(q.name.as_str())
+                    || !q.valid_bands()
                     || q.instructions.trim().is_empty()
                     || q.instructions.len() > 512
                     || !(1..=100).contains(&q.threshold_percent)
@@ -61,7 +89,9 @@ impl Screening {
 
     pub(crate) fn may_require_approval(&self) -> bool {
         self.pii == Some(PiiAction::Approval)
-            || self.questions.iter().any(|q| q.action == Action::Approval)
+            || self.questions.iter().any(|q| {
+                q.action == Action::Approval || q.bands.iter().any(|b| b.action == Action::Approval)
+            })
     }
 }
 
@@ -89,6 +119,33 @@ static TOKEN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#""(?:[^"\\]|\\.)*"|-?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?|true|false|null"#)
         .unwrap()
 });
+
+static SECRET_KEY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+    r"(?i)^(password|passwd|api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|private[_-]?key|authorization)$"
+).unwrap()
+});
+static SECRET_VALUE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(?:\bbearer\s+[a-z0-9._~+/-]{12,}|-----BEGIN (?:[A-Z0-9]+ )?PRIVATE KEY-----)")
+        .unwrap()
+});
+
+pub(crate) fn credentials(body: &Bytes) -> Result<bool, StatusCode> {
+    let input = std::str::from_utf8(body).map_err(|_| StatusCode::BAD_REQUEST)?;
+    for token in TOKEN
+        .find_iter(input)
+        .filter(|m| m.as_str().starts_with('"'))
+    {
+        let value: String =
+            serde_json::from_str(token.as_str()).map_err(|_| StatusCode::BAD_REQUEST)?;
+        if (input[token.end()..].trim_start().starts_with(':') && SECRET_KEY.is_match(&value))
+            || SECRET_VALUE.is_match(&value)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
 
 pub(crate) fn scan(action: PiiAction, body: &mut Bytes) -> Result<Verdict, StatusCode> {
     let input = std::str::from_utf8(body).map_err(|_| StatusCode::BAD_REQUEST)?;
@@ -197,5 +254,20 @@ mod tests {
         assert_eq!(scan(PiiAction::Block, &mut empty).unwrap(), Verdict::Clear);
         let mut key = Bytes::from_static(br#"{"alex@example.test":1}"#);
         assert_eq!(scan(PiiAction::Redact, &mut key).unwrap(), Verdict::Flagged);
+    }
+}
+
+#[test]
+fn inclusive_bands_use_the_strongest_action() {
+    let q:Question=serde_json::from_str(r#"{"name":"risk","instructions":"Promise?","action":"audit","threshold_percent":10,"bands":[{"action":"approval","threshold_percent":50},{"action":"block","threshold_percent":85}]}"#).unwrap();
+    for (score, expected) in [
+        (0.099, None),
+        (0.1, Some(Action::Audit)),
+        (0.499, Some(Action::Audit)),
+        (0.5, Some(Action::Approval)),
+        (0.849, Some(Action::Approval)),
+        (0.85, Some(Action::Block)),
+    ] {
+        assert_eq!(q.outcome(score), expected);
     }
 }

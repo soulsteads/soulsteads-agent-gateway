@@ -180,9 +180,7 @@ pub(super) fn result(
         }
         if index >= QUESTIONS.len() {
             let q = &custom[index - QUESTIONS.len()];
-            if answer.probability >= f64::from(q.threshold_percent) / 100.0 {
-                decision.matched = decision.matched.max(Some(q.action));
-            }
+            decision.matched = decision.matched.max(q.outcome(answer.probability));
         } else if let Some(risk) = QUESTIONS[index].2 {
             let threshold = thresholds.get(&risk).copied().unwrap_or(threshold_percent);
             if answer.probability >= f64::from(threshold) / 100.0 {

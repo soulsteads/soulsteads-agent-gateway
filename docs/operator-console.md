@@ -142,6 +142,8 @@ The operator database stores the initial file settings as revision 0 and persist
 
 In the settings document, `route_screening` maps editable route names to screening rules. When preview returns a `consent_token`, send it in `Gateway-Review-Consent` on apply or rollback. Only the latest issued token is valid, for ten minutes, for the same owner, draft and revision. A missing or stale confirmation returns 412. For activity use `GET /v1/decision-model/analytics`. To update a detection use `PUT` on the same path with its `request_id`, `stage` and a boolean `false_positive`.
 
+See [Reusable decision policies](decision-policies.md) to attach the same disclosure and approval rules to multiple operations.
+
 ### Semantic Router preview
 
 Use an entrypoint configured to select risk outcomes through the router's decision algorithm. Choose **Semantic Router preview** and enter the entrypoint, exact router configuration hash, and the mapping from router selections to clear, uncertain, or one or more veto categories. A two-choice policy can map a known-safe selection to clear and the other selection to all three veto categories. Configure the router to use its local decision model for this entrypoint. A preview that selects a general-purpose language-model backend under an unrelated routing policy does not establish a risk verdict.

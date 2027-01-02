@@ -732,7 +732,8 @@ async fn forward(
         return Err(StatusCode::BAD_REQUEST);
     }
     let route = app.routes.get(route_name).ok_or(StatusCode::FORBIDDEN)?;
-    let screening = decision.screening(route_name, route);
+    let plan = decision.plan(&caller, route_name);
+    let screening = decision.effective(&caller, route_name, route);
     let questions = screening.map_or(&[][..], |s| s.questions.as_slice());
     let review_required = review_policies.iter().any(Option::is_some) || !questions.is_empty();
     let revision = if route.consequential.is_some() {
@@ -769,7 +770,7 @@ async fn forward(
     }
     let limit = if approval_required || typed {
         approval::MAX_APPROVAL_BODY
-    } else if review_required || screening.is_some_and(|s| s.pii.is_some()) {
+    } else if plan.is_some() || review_required || screening.is_some_and(|s| s.pii.is_some()) {
         MAX_REVIEW_BODY
     } else {
         MAX_REQUEST
@@ -806,6 +807,20 @@ async fn forward(
     } else {
         payload
     };
+    if plan.is_some_and(|p| p.block_credentials) && decision::credentials(&payload)? {
+        app.decision_settings
+            .analytics
+            .record(
+                journal.as_ref(),
+                route_name,
+                decision.revision(),
+                None,
+                Verdict::Flagged,
+                Instant::now(),
+            )
+            .await?;
+        return Err(StatusCode::FORBIDDEN);
+    }
     let mut needs_approval = approval_required;
     if let Some(action) = screening.and_then(|s| s.pii) {
         let started = Instant::now();
@@ -836,6 +851,9 @@ async fn forward(
             Verdict::Clear | Verdict::Audit => {}
             _ => return Err(StatusCode::SERVICE_UNAVAILABLE),
         }
+    }
+    if let Some(plan) = plan {
+        plan.validate_message(&payload)?;
     }
     if route
         .adapter
@@ -925,6 +943,7 @@ async fn forward(
     let approval_hash = if screening.is_some() {
         Sha256::new()
             .chain_update(input_hash)
+            .chain_update(fingerprint(&payload))
             .chain_update(decision.revision().to_be_bytes())
             .finalize()
             .into()

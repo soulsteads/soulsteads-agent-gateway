@@ -150,7 +150,7 @@ async fn inventory(State(app): State<App>, headers: HeaderMap) -> Response {
                     .filter(|(route, mode)| {
                         **mode != super::policy::Mode::Deny
                             && (decision
-                                .screening(route, &app.routes[**route])
+                                .effective(name, route, &app.routes[**route])
                                 .is_some_and(|s| !s.questions.is_empty())
                                 || app
                                     .review_policies(&decision, name, route, **mode)

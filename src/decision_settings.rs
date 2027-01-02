@@ -23,6 +23,8 @@ use std::{
     sync::{Arc, Mutex, RwLock},
 };
 
+mod library;
+
 const MAX_BYTES: usize = 96 * 1024;
 const HISTORY_PAGE: usize = 50;
 const INTERNAL: StatusCode = StatusCode::INTERNAL_SERVER_ERROR;
@@ -37,10 +39,13 @@ pub(crate) struct Document {
     agent_auto: HashMap<String, HashSet<String>>,
     #[serde(default)]
     route_screening: HashMap<String, Screening>,
+    #[serde(default)]
+    library: library::Library,
 }
 
 pub(crate) struct Active {
     source: Document,
+    plans: library::Plans,
     model: Option<DecisionModel>,
     local_first: Option<DecisionModel>,
 }
@@ -61,6 +66,7 @@ impl Active {
                 agent_reviews,
                 agent_auto: HashMap::new(),
                 route_screening: HashMap::new(),
+                library: Default::default(),
             },
             routes,
             agents,
@@ -131,7 +137,8 @@ impl Active {
                 "Use a local Chat Completions or Decisions reviewer followed by a separate external endpoint.",
             );
         }
-        let active = Self {
+        let mut active = Self {
+            plans: Default::default(),
             source,
             model,
             local_first,
@@ -150,26 +157,17 @@ impl Active {
             let Some(screen) = active.screening(name, route) else {
                 continue;
             };
-            screen.validate()?;
-            let reviewed = route.review.is_some()
-                || !screen.questions.is_empty()
-                || active
-                    .source
-                    .agent_reviews
-                    .values()
-                    .any(|reviews| reviews.contains_key(name));
-            if reviewed {
-                if active.model.is_none() {
-                    return Err("Custom questions require a Decisions API endpoint.");
-                }
-                let target = active
-                    .final_model(screen.local_only)
-                    .ok_or("A local-only route requires a trusted local classifier.")?;
-                if !screen.questions.is_empty() && !target.supports_questions() {
-                    return Err("Custom questions require a Decisions API endpoint.");
-                }
-            }
+            active.validate_screening(
+                screen,
+                route.review.is_some()
+                    || active
+                        .source
+                        .agent_reviews
+                        .values()
+                        .any(|reviews| reviews.contains_key(name)),
+            )?;
         }
+        active.plans = active.compile_library(routes, agents)?;
         Ok(active)
     }
 
@@ -209,6 +207,7 @@ impl Active {
         self.stages(false).map(|m| m.map(DecisionModel::target))
             != current.stages(false).map(|m| m.map(DecisionModel::target))
             || self.source.route_screening != current.source.route_screening
+            || self.source.library != current.source.library
             || (self.model.as_ref().is_some_and(|m| !m.local)
                 && (self.source.decision_model != current.source.decision_model
                     || self.source.agent_reviews != current.source.agent_reviews
@@ -384,10 +383,13 @@ struct Operation<'a> {
     editable: bool,
     base_mode: Mode,
     route_review: Option<&'a ReviewPolicy>,
+    method: &'a str,
+    destination: &'a str,
+    plan: Option<&'a library::Plan>,
     fixed_screening: Option<&'a Screening>,
 }
 
-fn operations<'a>(app: &'a App, decision: &Active) -> Result<Vec<Operation<'a>>, ApiError> {
+fn operations<'a>(app: &'a App, decision: &'a Active) -> Result<Vec<Operation<'a>>, ApiError> {
     let rules = app.request_rules.read().map_err(|_| error(INTERNAL))?;
     let mut result = Vec::new();
     for (agent, allowed) in app.agents.iter() {
@@ -408,6 +410,9 @@ fn operations<'a>(app: &'a App, decision: &Active) -> Result<Vec<Operation<'a>>,
                     && route.permits_auto(),
                 route_review: route.review.as_ref(),
                 fixed_screening: route.screening.as_ref(),
+                method: route.method.as_str(),
+                destination: route.url.as_str(),
+                plan: decision.plan(agent, operation),
             });
         }
     }
@@ -445,6 +450,8 @@ struct Change<'a> {
     route_review: Option<&'a ReviewPolicy>,
     mode_before: Mode,
     mode_after: Mode,
+    plan_before: Option<&'a library::Plan>,
+    plan_after: Option<&'a library::Plan>,
     screening_before: Option<&'a Screening>,
     screening_after: Option<&'a Screening>,
     reviewers: Vec<(&'a str, &'a str)>,
@@ -469,13 +476,16 @@ fn changes<'a>(
             entry.base_mode
         };
         let route = &app.routes[entry.operation];
-        let screening_before = current.screening(entry.operation, route);
-        let screening_after = proposed.screening(entry.operation, route);
+        let plan_before = current.plan(entry.agent, entry.operation);
+        let plan_after = proposed.plan(entry.agent, entry.operation);
+        let screening_before = current.effective(entry.agent, entry.operation, route);
+        let screening_after = proposed.effective(entry.agent, entry.operation, route);
         let reviewed = after.is_some()
             || entry.route_review.is_some()
             || screening_after.is_some_and(|p| !p.questions.is_empty());
         if before == after
             && mode_before == mode_after
+            && plan_before == plan_after
             && screening_before == screening_after
             && !(model_changed && reviewed)
         {
@@ -499,6 +509,8 @@ fn changes<'a>(
             route_review: entry.route_review,
             mode_before,
             mode_after,
+            plan_before,
+            plan_after,
             screening_before,
             screening_after,
             reviewers,

@@ -1,7 +1,7 @@
 mod api;
 mod screening;
 use screening::{Action, Question};
-pub(crate) use screening::{PiiAction, Screening, scan};
+pub(crate) use screening::{PiiAction, Screening, credentials, scan};
 
 use reqwest::{
     Url,

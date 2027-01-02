@@ -408,3 +408,112 @@ async fn reviewer_change_previews_every_recipient_and_preserves_file_restriction
     assert_eq!(preview(draft).await.0, 400);
     task.abort();
 }
+
+async fn save_draft(admin: &Router, owner: &str, draft: Value) -> Value {
+    let (status, preview) = admin_json(
+        admin,
+        "POST",
+        "/v1/decision-model/preview",
+        owner,
+        Some(draft.clone()),
+    )
+    .await;
+    assert_eq!(status, 200, "{preview}");
+    if preview["test_required"] == true {
+        let (_, test) = admin_json(
+            admin,
+            "POST",
+            "/v1/decision-model/test",
+            owner,
+            Some(draft.clone()),
+        )
+        .await;
+        assert_eq!(test["passed"], true, "{test}");
+    }
+    let req = Request::builder()
+        .method("PUT")
+        .uri(BASE)
+        .header(header::AUTHORIZATION, format!("Bearer {owner}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(
+            "gateway-review-consent",
+            preview["consent_token"].as_str().unwrap(),
+        )
+        .body(Body::from(draft.to_string()))
+        .unwrap();
+    assert_eq!(admin.clone().oneshot(req).await.unwrap().status(), 200);
+    preview
+}
+
+#[tokio::test]
+async fn library_merges_fixed_and_named_rules_and_pins_destination() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = standalone();
+    cfg["routes"]["action"]["screening"] = json!({"local_only":true});
+    let (app, calls, task) = gateway_app(cfg, |_| None).await;
+    let url = app.routes["action"].url.to_string();
+    let (admin, agent) = routers(app.enable_accounts(&dir.path().join("db")).unwrap());
+    let owner = managed_owner(&admin).await;
+    let key = managed_key(&admin, &owner, "action").await;
+    let (_, state) = admin_json(&admin, "GET", BASE, &owner, None).await;
+    let mut draft = state["settings"].clone();
+    draft["library"] = json!({
+        "policies":[{"id":"private","direction":"outbound","screening":{"pii":"block"}},{"id":"credentials","direction":"outbound","block_credentials":true}],
+        "bindings":[{"policy":"private","class":"public"},{"policy":"private","route":"other","agent":"reviewed-agent"},{"policy":"credentials","route":"action","agent":"reviewed-agent"}],
+        "destinations":[{"route":"action","url":url,"method":"POST","class":"public"}]});
+    for (path, value) in [
+        ("/bindings/0/policy", "unknown"),
+        ("/bindings/1/agent", "ordinary-agent"),
+        ("/destinations/0/url", "https://example.org/"),
+        ("/policies/0/direction", "future"),
+        ("/policies/1/id", "private"),
+    ] {
+        let mut bad = draft.clone();
+        *bad["library"].pointer_mut(path).unwrap() = json!(value);
+        assert_eq!(
+            admin_json(
+                &admin,
+                "POST",
+                "/v1/decision-model/preview",
+                &owner,
+                Some(bad)
+            )
+            .await
+            .0,
+            400
+        );
+    }
+    let preview = save_draft(&admin, &owner, draft).await;
+    assert_eq!(preview["operations"].as_array().unwrap().len(), 3);
+    let plan = &preview["operations"][1]["plan_after"];
+    assert_eq!(plan["ids"], json!(["private", "credentials"]));
+    assert_eq!(plan["screening"]["local_only"], true);
+    for (value, status) in [(PII, 403), ("Bearer INERT_FIXTURE_ONLY", 422), (SAFE, 200)] {
+        assert_eq!(
+            run(&agent, &key, "action", json!({"action":value})).await,
+            status
+        );
+    }
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    task.abort();
+}
+
+#[test]
+fn local_secret_markers_and_risk_bands_are_bounded() {
+    use crate::decision::{Screening, credentials};
+    for input in [
+        r#"{"a":[{"api\u005fkey":"fixture","api_key":null}]}"#,
+        r#"{"x":"Bearer INERT_FIXTURE_ONLY"}"#,
+    ] {
+        assert!(credentials(&input.to_owned().into()).unwrap());
+    }
+    assert!(!credentials(&r#"{"x":"password reset"}"#.to_owned().into()).unwrap());
+    for (threshold, action, ok) in [
+        (20, "block", false),
+        (51, "audit", false),
+        (75, "block", true),
+    ] {
+        let s:Screening=serde_json::from_value(json!({"questions":[{"name":"refund","instructions":"Promise?","threshold_percent":40,"action":"approval","bands":[{"threshold_percent":threshold,"action":action}]}]})).unwrap();
+        assert_eq!(s.validate().is_ok(), ok);
+    }
+}
