@@ -6,7 +6,7 @@ Give a workload a named action for a single destination. The agent submits one t
 
 1. Start with the [example policy](../examples/controlled-actions.json). Copy only the routes, credentials, grants and modes you intend to use into your Gateway configuration. Replace sample identifiers with dedicated test accounts. Keep the service credentials out of the agent environment.
 2. Configure a dedicated bearer credential for each route. Jira Cloud also accepts a named Basic credential with the account email and API token. The example uses environment references for local testing. For production use [managed credential custody](provider-custody.md) or [Bitwarden](bitwarden-plugin.md). A compatible OAuth bearer provider can also be bound to the exact posting origin. Existing [read connections](connected-accounts.md) never gain write permissions.
-3. Restart Gateway. In the console check the workload's effective access, then issue a short-lived key limited to the selected routes. A key for the example `builder` cannot post to the public feeds or request a purchase. Use [Gateway operator roles](operator-console.md) to control who can review requests.
+3. Restart Gateway. In the console check the workload's effective access, then issue a short-lived key limited to the selected routes. A key for the example `builder` cannot post to the public feeds or request a purchase. Managed installations use [Agent Manager sign-in](manager-sign-in.md). Standalone installations use their [Gateway operators](operator-console.md).
 4. Use the [generated client](gateway-reference.md#generate-a-scoped-agent-client) with the workload key. Request a review in a test project.
 
 ```sh

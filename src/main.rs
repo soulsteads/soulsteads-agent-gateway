@@ -122,12 +122,14 @@ struct Grant {
     agent: String,
     issuer: Option<String>,
     workload_leaf: Option<Fingerprint>,
+    registration: Option<String>,
     routes: HashSet<String>,
     expires: Instant,
 }
 
 #[derive(Clone)]
 struct App {
+    managed_workloads: Option<Arc<managed::Managed>>,
     openbao: Option<Arc<openbao::Client>>,
     connections: Option<Arc<connections::Config>>,
     connection_lock: Arc<tokio::sync::Mutex<()>>,
@@ -259,6 +261,7 @@ impl App {
             domains,
             browser_policies: Default::default(),
             browser_access_gate: Default::default(),
+            managed_workloads: None,
             workload_tls: Default::default(),
             accounts: None,
             checkouts: Default::default(),
@@ -579,6 +582,14 @@ fn mint_grant(
     {
         return Err(StatusCode::BAD_REQUEST);
     }
+    if app.managed_workloads.is_some() {
+        let (_, routes) = identity
+            .and_then(|i| i.registration.as_ref())
+            .ok_or(StatusCode::FORBIDDEN)?;
+        if !issue.routes.iter().all(|route| routes.contains(route)) {
+            return Err(StatusCode::FORBIDDEN);
+        }
+    }
     let allowed = app.agents.get(&issue.agent).ok_or(StatusCode::FORBIDDEN)?;
     if !issue.routes.is_subset(allowed)
         || issue
@@ -632,6 +643,7 @@ fn mint_grant(
             agent: issue.agent,
             issuer: issuer.map(|(actor, _)| actor),
             workload_leaf: identity.and_then(agent_tls::Identity::enrolled_leaf),
+            registration: identity.and_then(|i| i.registration.as_ref().map(|r| r.0.clone())),
             routes: issue.routes,
             expires: now + Duration::from_secs(issue.ttl_seconds.into()),
         },
@@ -1097,6 +1109,16 @@ async fn forward(
     let receipt = mutation
         .as_ref()
         .map(|op| (op, journal.as_ref().map(audit::Journal::id)));
+    if let Some(client) = &app.managed_workloads {
+        let proof = identity.as_ref().ok_or(StatusCode::FORBIDDEN)?;
+        let pin = workload_enrollment::format_pin(&proof.fingerprint());
+        let (id, routes) = client.workload_routes(&caller, &pin).await?;
+        if !routes.iter().any(|route| route == route_name)
+            || proof.registration.as_ref().is_none_or(|r| r.0 != id)
+        {
+            return Err(StatusCode::FORBIDDEN);
+        }
+    }
     let agent = admit_dispatch(
         app,
         fp,
@@ -1232,6 +1254,9 @@ fn admit_dispatch(
         .get(&fp)
         .filter(|g| g.expires > Instant::now())
         .ok_or(StatusCode::UNAUTHORIZED)?;
+    if grant.registration.as_ref() != identity.and_then(|i| i.registration.as_ref().map(|r| &r.0)) {
+        return Err(StatusCode::FORBIDDEN);
+    }
     if grant.workload_leaf.is_some()
         && grant.workload_leaf != identity.and_then(agent_tls::Identity::enrolled_leaf)
     {
@@ -1662,6 +1687,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
     {
         return Err("Manager sign-in requires a private operator database, managed profile and web console without header SSO".into());
     }
+    let managed = managed.map(Arc::new);
+    let workload_policy =
+        manager_access::required(managed_db.as_deref().map(std::path::Path::new))?;
     let mut app = match managed_db {
         Some(path) => app.enable_accounts(std::path::Path::new(&path))?,
         None => app,
@@ -1672,6 +1700,16 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let approvals = app.approvals.clone();
     let connection_selection = app.connection_selection.clone();
     let tls = agent_tls::Tls::from_env(&app)?;
+    if workload_policy {
+        if tls.is_none() {
+            return Err("Manager workload authorization requires GATEWAY_TLS_CONFIG".into());
+        }
+        app.managed_workloads = Some(
+            managed
+                .clone()
+                .ok_or("Manager workload authorization requires a managed console")?,
+        );
+    }
     let browser = if tls.is_some() {
         env::var_os("GATEWAY_BROWSER_CONFIG")
             .map(|path| browser::BrowserConfig::load(std::path::Path::new(&path)))

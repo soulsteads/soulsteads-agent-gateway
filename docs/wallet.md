@@ -5,7 +5,7 @@ A workload can request a quantity of a configured item. An operator reviews the 
 ## Configure a test merchant
 
 1. Use a Stripe Connect platform with permission to create a direct Checkout session on the merchant's connected account. Start in Stripe test mode. Agree on pricing and fulfillment with the merchant. This integration creates an inline one-time line item for a participating merchant. It cannot order from arbitrary online stores or arrange shipping.
-2. Set up the [operator database](operator-console.md) with `GATEWAY_OPERATOR_DB` and an owner. Run one Gateway per database. Keep the platform credential in Gateway. Use restricted permissions and [managed custody](provider-custody.md) in production.
+2. Set up the [operator database](operator-console.md) with `GATEWAY_OPERATOR_DB` and an owner. Run one Gateway per database. [Managed sign-in](manager-sign-in.md) and standalone operator accounts use the same roles. Keep the platform credential in Gateway. Use restricted permissions and [managed custody](provider-custody.md) in production.
 3. Copy the `supplies` route and `purchaser` grant from the [example](../examples/controlled-actions.json). Replace the merchant account and HTTPS return pages. The local example expects a test key in `GATEWAY_UPSTREAM_STRIPE`. For production, replace `bearer_env` with a named managed bearer credential scoped to `api.stripe.com`. Never grant raw Stripe API access or direct network access to the workload.
 4. Set the item, integer unit price, maximum quantity and daily limit. This example allows up to two USD 12.50 notebooks per request and USD 25.00 per UTC day. Restart Gateway and issue a key limited to `supplies`.
 

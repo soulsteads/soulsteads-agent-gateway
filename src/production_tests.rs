@@ -195,6 +195,7 @@ async fn console_key_capacity_matches_global_admission_and_ignores_expired_grant
                     agent: "holder".into(),
                     issuer: None,
                     workload_leaf: None,
+                    registration: None,
                     routes: HashSet::from(["check".into()]),
                     expires,
                 },

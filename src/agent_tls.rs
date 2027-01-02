@@ -71,6 +71,7 @@ struct Snapshot {
 
 #[derive(Clone)]
 pub(crate) struct Identity {
+    pub(crate) registration: Option<(String, Vec<String>)>,
     pub(crate) agent: Arc<str>,
     tls: Arc<Tls>,
     peer: PeerIdentity,
@@ -528,6 +529,21 @@ async fn authenticate(
     if let Err(status) = app.require_workload_active(&agent) {
         return error_response(status);
     }
+    let registration = if let Some(client) = &app.managed_workloads {
+        // Browser MCP permissions are independent of named proxy routes.
+        if req.uri().path().starts_with("/v1/browser/") {
+            return error_response(StatusCode::FORBIDDEN);
+        }
+        match client
+            .workload_routes(&agent, &crate::workload_enrollment::format_pin(&pin))
+            .await
+        {
+            Ok(decision) => Some(decision),
+            Err(status) => return error_response(status),
+        }
+    } else {
+        None
+    };
     if req.headers().contains_key(header::AUTHORIZATION) {
         let allowed = workload_fingerprint(req.headers()).and_then(|digest| {
             let keys = app
@@ -537,6 +553,10 @@ async fn authenticate(
             keys.get(&digest)
                 .filter(|grant| {
                     grant.agent == agent.as_ref()
+                        && grant.registration.as_ref() == registration.as_ref().map(|r| &r.0)
+                        && registration.as_ref().is_none_or(|(_, routes)| {
+                            grant.routes.iter().all(|route| routes.contains(route))
+                        })
                         && grant
                             .workload_leaf
                             .is_none_or(|required| enrolled && required == pin)
@@ -549,6 +569,7 @@ async fn authenticate(
         }
     }
     let identity = Identity {
+        registration,
         agent,
         tls,
         peer,

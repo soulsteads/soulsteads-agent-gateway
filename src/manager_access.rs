@@ -16,11 +16,8 @@ use std::sync::Arc;
 #[derive(Clone)]
 struct Access(Arc<Managed>, Arc<Store>);
 
-pub(crate) fn attach(router: Router, client: Managed, store: Arc<Store>) -> Router {
-    router.layer(middleware::from_fn_with_state(
-        Access(Arc::new(client), store),
-        gate,
-    ))
+pub(crate) fn attach(router: Router, client: Arc<Managed>, store: Arc<Store>) -> Router {
+    router.layer(middleware::from_fn_with_state(Access(client, store), gate))
 }
 
 async fn gate(
@@ -80,4 +77,42 @@ async fn gate(
         client.logout(&headers).await;
     }
     response
+}
+
+/// Keep the opt-in with the private operator database so losing an environment
+/// setting cannot silently switch the agent listener back to local grants.
+pub(crate) fn required(db: Option<&std::path::Path>) -> std::io::Result<bool> {
+    let Some(dir) = db.and_then(std::path::Path::parent) else {
+        return Ok(false);
+    };
+    let marker = dir.join("manager-workloads.required");
+    match marker.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Ok(meta) if meta.is_file() && meta.len() == 0 => Ok(true),
+        _ => Err(std::io::Error::other(
+            "Invalid manager-workloads.required marker",
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::required;
+    use std::fs;
+
+    #[test]
+    fn workload_opt_in_requires_an_empty_regular_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("operator.sqlite3");
+        let marker = dir.path().join("manager-workloads.required");
+        assert!(!required(None).unwrap());
+        assert!(!required(Some(&db)).unwrap());
+        fs::write(&marker, "").unwrap();
+        assert!(required(Some(&db)).unwrap());
+        fs::write(&marker, "false").unwrap();
+        assert!(required(Some(&db)).is_err());
+        fs::remove_file(&marker).unwrap();
+        fs::create_dir(&marker).unwrap();
+        assert!(required(Some(&db)).is_err());
+    }
 }
