@@ -133,6 +133,9 @@ window.fetch = async (url) => {
 
   window.fixtureBrowserPolicy = {
     mode:'personal', site_id:'review', scope:'review@fixture',
+    action_review:{task:'Research only <b>no purchase</b>', reviewer:{
+      model:'local-actions',endpoint:'http://127.0.0.1:8090/v1/decisions',threshold_percent:60}},
+    page_review:{model:'local-pages',endpoint:'http://127.0.0.1:8090/v1/decisions',threshold_percent:45},
     pages:{guide:'https://example.test/guide'}, follow:{}, search:null,
     publish:{announce:{destination:'https://example.test/announce', request:{message:['Released']},
       response:{ok:[true], status:['fixture-response-value']}}},
@@ -141,6 +144,11 @@ window.fetch = async (url) => {
         results:{array:{items:{object:{count:[1], label:['fixture-private-label']}}, max_items:3}}}}}
   };
   const browserReview = evaluate('browserPolicy(window.fixtureBrowserPolicy)');
+  assert.match(browserReview.textContent, /Research only <b>no purchase<\/b>/);
+  assert.equal(browserReview.querySelector('b'), null);
+  assert.match(browserReview.textContent, /local-actions .* block at 60%/);
+  assert.match(browserReview.textContent, /local-pages .* block at 45%/);
+  assert.match(browserReview.textContent, /typed text, destinations, searches/);
   assert.match(browserReview.textContent, /Publishing response scope/);
   assert.match(browserReview.textContent, /Vault response scope/);
   assert.match(browserReview.textContent, /"ok":"boolean"/);

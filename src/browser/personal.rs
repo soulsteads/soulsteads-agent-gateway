@@ -179,7 +179,12 @@ impl Personal {
         scope: &str,
         revision: i64,
         target: Target<'_>,
+        guard: &super::action_review::Guard<'_>,
     ) -> Result<(String, String), StatusCode> {
+        let query = match &target {
+            Target::Query(value) => Some(*value),
+            _ => None,
+        };
         let (action, resource, url) = match target {
             Target::Page(name) => (
                 "browser.navigate",
@@ -204,20 +209,36 @@ impl Personal {
         let journal = Journal::begin_browser(action, app, identity, resource, revision).await?;
         let permit = crate::browser_route::Permit::new(scope, revision);
         let result = async {
-            permit.require(app, Some(identity))?;
-            app.require_workload_active(&identity.agent)?;
-            if !app
-                .request_rules
-                .read()
-                .map_err(|_| DENIED)?
-                .permits_target(
-                    &identity.agent,
-                    &Method::GET,
-                    url.host_str().ok_or(DENIED)?,
-                    url.path(),
-                )
-            {
-                return Err(DENIED);
+            let authorize = || {
+                permit.require(app, Some(identity))?;
+                app.require_workload_active(&identity.agent)?;
+                if !app
+                    .request_rules
+                    .read()
+                    .map_err(|_| DENIED)?
+                    .permits_target(
+                        &identity.agent,
+                        &Method::GET,
+                        url.host_str().ok_or(DENIED)?,
+                        url.path(),
+                    )
+                {
+                    return Err(DENIED);
+                }
+                Ok(())
+            };
+            authorize()?;
+            if guard.enabled() {
+                let mut destination = url.clone();
+                destination.set_query(None);
+                guard
+                    .check(
+                        action,
+                        json!({"resource":resource,"destination":destination,"query":query}),
+                    )
+                    .await
+                    .map_err(|_| DENIED)?;
+                authorize()?;
             }
             let mut response = app
                 .client
